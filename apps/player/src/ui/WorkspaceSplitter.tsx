@@ -28,7 +28,6 @@ export function WorkspaceSplitter({
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
-    updateFromPointer(event.clientY);
   };
 
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -40,13 +39,13 @@ export function WorkspaceSplitter({
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
-    const workspaceHeight = workspaceRef.current?.clientHeight ?? 0;
-    onMapShareChange(
-      clampWorkspaceMapShare(
-        mapShare + (event.key === "ArrowDown" ? KEYBOARD_STEP : -KEYBOARD_STEP),
-        workspaceHeight,
-      ),
+    const workspaceHeight = workspaceRef.current?.getBoundingClientRect().height ?? 0;
+    const currentShare = clampWorkspaceMapShare(mapShare, workspaceHeight);
+    const nextShare = clampWorkspaceMapShare(
+      currentShare + (event.key === "ArrowDown" ? KEYBOARD_STEP : -KEYBOARD_STEP),
+      workspaceHeight,
     );
+    if (nextShare !== currentShare) onMapShareChange(nextShare);
   };
 
   const value = Math.round(mapShare * 100);
@@ -61,7 +60,7 @@ export function WorkspaceSplitter({
         aria-valuemin={20}
         aria-valuemax={80}
         aria-valuenow={value}
-        aria-valuetext={`Facility map ${value} percent; clinical desk ${100 - value} percent`}
+        aria-valuetext={`Preferred facility map ${value} percent, clinical desk ${100 - value} percent`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onKeyDown={onKeyDown}

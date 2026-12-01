@@ -6,6 +6,7 @@ export const MINIMUM_DESK_HEIGHT = 190;
 export const WORKSPACE_DIVIDER_HEIGHT = 18;
 export const MINIMUM_WORKSPACE_MAP_SHARE = 0.2;
 export const MAXIMUM_WORKSPACE_MAP_SHARE = 0.8;
+const MINIMUM_PANES_HEIGHT = MINIMUM_MAP_HEIGHT + MINIMUM_DESK_HEIGHT;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -27,24 +28,33 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
 }
 
+export function resolveWorkspaceRows(
+  requestedShare: number,
+  workspaceHeight: number,
+) {
+  const dividerHeight = clamp(workspaceHeight, 0, WORKSPACE_DIVIDER_HEIGHT);
+  const panesHeight = Math.max(0, workspaceHeight - dividerHeight);
+  // If both floors cannot fit, shrink them in proportion to each other.
+  const mapHeight = panesHeight < MINIMUM_PANES_HEIGHT
+    ? panesHeight * (MINIMUM_MAP_HEIGHT / MINIMUM_PANES_HEIGHT)
+    : clamp(requestedShare * panesHeight, MINIMUM_MAP_HEIGHT, panesHeight - MINIMUM_DESK_HEIGHT);
+
+  return { mapHeight, dividerHeight, deskHeight: panesHeight - mapHeight };
+}
+
 export function clampWorkspaceMapShare(
   requestedShare: number,
   workspaceHeight: number,
 ): number {
-  const usableHeight = Math.max(
-    1,
-    workspaceHeight - WORKSPACE_DIVIDER_HEIGHT,
-  );
-  const minimumShare = MINIMUM_MAP_HEIGHT / usableHeight;
-  const maximumShare = 1 - MINIMUM_DESK_HEIGHT / usableHeight;
-  if (minimumShare <= maximumShare) {
-    return clamp(requestedShare, minimumShare, maximumShare);
-  }
-  return clamp(
+  const preferredShare = clamp(
     requestedShare,
     MINIMUM_WORKSPACE_MAP_SHARE,
     MAXIMUM_WORKSPACE_MAP_SHARE,
   );
+  const panesHeight = workspaceHeight - WORKSPACE_DIVIDER_HEIGHT;
+  if (panesHeight < MINIMUM_PANES_HEIGHT) return preferredShare;
+
+  return clamp(preferredShare, MINIMUM_MAP_HEIGHT / panesHeight, (panesHeight - MINIMUM_DESK_HEIGHT) / panesHeight);
 }
 
 export function workspaceMapShareFromPointer(

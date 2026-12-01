@@ -4,7 +4,7 @@ import type { SubmitQuestionReviewFlag } from "./session/questionReviewFlags";
 import { clinicFeedForTutorial } from "./session/tutorialTipsIntegration";
 import { TesterFeedbackMenu } from "./feedback/TesterFeedback";
 import { ActionFeedbackLayer } from "./ui/ActionFeedbackLayer";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EmployeeDiscussionPanel } from "./ui/EmployeeDiscussionPanel";
 import { RoomActionMenu, type RoomMenuAnchor } from "./ui/RoomActionMenu";
 import { ClinicHeadline } from "./ui/ClinicHeadline";
@@ -72,6 +72,7 @@ import {
 import {
   getWorkspaceStorage,
   readWorkspaceMapShare,
+  resolveWorkspaceRows,
   writeWorkspaceMapShare,
 } from "./ui/workspaceSplitPreference";
 import type {
@@ -338,6 +339,7 @@ export function AppShell({
   const [cloudCloseRequest, setCloudCloseRequest] = useState(0);
   const [cloudSaveBusy, setCloudSaveBusy] = useState(false);
   const clinicWorkspaceRef = useRef<HTMLElement>(null);
+  const workspaceHeightRef = useRef<number | null>(null);
   const [workspaceMapShare, setWorkspaceMapShare] = useState(() =>
     readWorkspaceMapShare(getWorkspaceStorage()),
   );
@@ -402,8 +404,37 @@ export function AppShell({
     new URLSearchParams(window.location.search).get("question-review") ===
       "1";
 
+  const applyWorkspaceRows = useEffectEvent((workspace: HTMLElement, height: number) => {
+    const { mapHeight, dividerHeight } = resolveWorkspaceRows(workspaceMapShare, height);
+    workspace.style.setProperty("--workspace-map-height", `${mapHeight}px`);
+    workspace.style.setProperty("--workspace-divider-height", `${dividerHeight}px`);
+  });
+
+  useLayoutEffect(() => {
+    const workspace = clinicWorkspaceRef.current;
+    if (!workspace || typeof ResizeObserver === "undefined") return;
+    // The outer grid bounds this section independently of its two panes.
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.height === workspaceHeightRef.current) return;
+      workspaceHeightRef.current = entry.contentRect.height;
+      applyWorkspaceRows(workspace, entry.contentRect.height);
+    });
+    observer.observe(workspace);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    const workspace = clinicWorkspaceRef.current;
+    if (!workspace) return;
+    workspaceHeightRef.current ??= workspace.getBoundingClientRect().height;
+    applyWorkspaceRows(workspace, workspaceHeightRef.current);
+  }, [workspaceMapShare]);
+
   useEffect(() => {
-    writeWorkspaceMapShare(getWorkspaceStorage(), workspaceMapShare);
+    const storage = getWorkspaceStorage();
+    if (readWorkspaceMapShare(storage) !== workspaceMapShare) {
+      writeWorkspaceMapShare(storage, workspaceMapShare);
+    }
   }, [workspaceMapShare]);
 
   useEffect(() => {
@@ -834,12 +865,6 @@ export function AppShell({
           className={`center-column clinic-workspace${
             chart ? " has-open-chart" : ""
           }`}
-          style={
-            {
-              "--workspace-map-track": `${workspaceMapShare}fr`,
-              "--workspace-desk-track": `${1 - workspaceMapShare}fr`,
-            } as CSSProperties
-          }
         >
           <section className="facility-frame" aria-label="Facility map">
             <div className="facility-host" ref={facilityHostRef}>

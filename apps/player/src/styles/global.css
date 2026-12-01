@@ -4188,6 +4188,7 @@ textarea {
       clamp(218px, 15.5vw, 286px)
       minmax(360px, 1fr)
       clamp(252px, 19vw, 350px);
+    grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
   }
 
@@ -7750,6 +7751,11 @@ body {
   justify-content: end;
 }
 
+/* Only compact desktop layouts show the rail toggle. */
+.workspace-rails-toggle {
+  display: none;
+}
+
 /* Desktop-only player-controlled split. The visual rule is deliberately thin;
  * the centered control supplies the forgiving pointer target. */
 .workspace-splitter-row {
@@ -7761,9 +7767,9 @@ body {
   .clinic-workspace.has-open-chart {
     gap: 0;
     grid-template-rows:
-      minmax(220px, var(--workspace-map-track))
-      18px
-      minmax(190px, var(--workspace-desk-track));
+      var(--workspace-map-height, max(0px, calc((100% - 18px) * 0.44)))
+      var(--workspace-divider-height, min(18px, 100%))
+      minmax(0, 1fr);
   }
 
   .workspace-splitter-row {
