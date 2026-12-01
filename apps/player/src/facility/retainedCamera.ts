@@ -4,6 +4,7 @@ export interface CameraPlane { originX: number; originY: number; tileSize: numbe
 export interface CameraPoint { x: number; y: number }
 export interface CameraRect extends CameraPoint { width: number; height: number }
 export const CAMERA_ZOOM_SETTLE_MS = 150;
+export const DESKTOP_WHEEL_SETTLE_MS = 250;
 
 export function retainedCameraTransform(drawn: CameraPlane, projected: CameraPlane) {
   const zoom = projected.tileSize / drawn.tileSize;

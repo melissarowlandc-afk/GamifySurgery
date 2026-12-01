@@ -2,7 +2,7 @@ import { diagnosticChoicePreviews } from "./diagnosticChoicePreviews";
 import { newestServiceIncomeReceipts, withSettledStateQueries } from "@gamify-surgery/game-domain";
 import { questionReviewContext } from "./questionReviewContext";
 import { createLearningDevelopmentView } from "./learningDevelopmentView";
-import { createFacilityDoorViews } from "./buildViewModels";
+import { applyBuildPresentation, roomUpgradeable, roomUpgradeBenefit } from "./buildViewModels";
 import { visibleQuestionChoices } from "./questionChoices";
 import { gardenRestActorSupport } from "./levelFiveSupportPresentation";
 import { createExecutiveManagementView } from "./executiveViewModels";
@@ -15,7 +15,7 @@ import { giftContactAtLocation } from "@gamify-surgery/game-domain";
 import { describeRetailTrip } from "./characterActivityPresentation";
 import { getExecutiveDeskLocation, quoteExecutiveStock } from "@gamify-surgery/game-domain";
 import { getEmployeeEffectiveMorale } from "@gamify-surgery/game-domain";
-import { getRoomAccessWarning, missingHireRoomMessage } from "../ui/roomAccessFeedback";
+import { missingHireRoomMessage } from "../ui/roomAccessFeedback";
 import {
   getProcedureStaffSupportId,
   pediatricSupportLocation,
@@ -27,7 +27,7 @@ import {
   listFounderSeats,
   getDiagnosticOrderTiming,
   getDisplayedClinicSatisfaction,
-  getFacilityAccessValidation,
+  getCachedFacilityAccessProof,
   getFacilityProgressionStatus,
   getPlacedRoomIdleSpotAt,
   getFacilityClock,
@@ -66,8 +66,6 @@ import {
   getPeriopNurseAttentionQueue,
   periopNurseAttentionStatus,
   getGlp1NursePractitionerStation,
-  getRoomResaleValue,
-  getRoomSalePreview,
   getRoomStaffCapacity,
   getRemoteWorkQueueAvailability,
   getLevelThreeSupportStatus,
@@ -80,13 +78,14 @@ import {
   prepareDoorPlacementPreview,
   type CardinalDirection,
   type EncounterState,
+  type FacilityAccessProof,
   type GameState,
   type GridPoint,
   type PatientListItem,
   type RoomOrientation,
   type ServiceOperationState,
 } from "@gamify-surgery/game-domain";
-import { DIAGNOSTIC_READING_WORKSTATIONS, SERVICE_INCOME_CATALOG, RADIOLOGIST_IN_HOUSE_INCOME_LINE_ID, RADIOLOGIST_OUTSIDE_INCOME_LINE_ID, RADIOLOGIST_READ_INCOME, getCurrentRoomUpgradeDefinition } from "@gamify-surgery/balance-config";
+import { DIAGNOSTIC_READING_WORKSTATIONS, SERVICE_INCOME_CATALOG, RADIOLOGIST_IN_HOUSE_INCOME_LINE_ID, RADIOLOGIST_OUTSIDE_INCOME_LINE_ID, RADIOLOGIST_READ_INCOME } from "@gamify-surgery/balance-config";
 import type { FacilityActorSupportRole } from "../facility/types";
 import { pediatricActorSupport } from "./pediatricFamilyPresentation";
 import { procedureChartDetails } from "./procedureContextPresentation";
@@ -100,7 +99,6 @@ import {
 import { getFounderActivityLabel } from "./founderActivityPresentation";
 import { describeFacilityCharacter } from "./characterActivityPresentation";
 import {
-  describeRoomUpgradeBenefit,
   letteredRoomNames,
   roomBuildCategory,
   roomBuildPurpose,
@@ -160,7 +158,9 @@ export interface PrototypePlayerView {
   employeeDiscussionRows: EmployeeDiscussionTabView[];
   employeeDiscussion: EmployeeDiscussionView | null;
   chart: ChartView | null;
-  facility: FacilityViewModel;
+  facility: FacilityViewModel & { doors: FacilityAccessProof["doors"] };
+  /** The access report from the same geometry proof as facility.doors. */
+  buildAccess: FacilityAccessProof["validation"];
   progression: ProgressionView;
   roomOptions: RoomBuildOptionView[];
   /** Built rooms for the My Rooms tab, grouped and lettered. */
@@ -1481,10 +1481,6 @@ function derivePrototypePlayerView(
   state: GameState,
   selectedEncounterId: string | null,
   summaryVisible: boolean,
-  selectedRoomDefinitionId: string | null,
-  buildMode = false,
-  selectedRoomInstanceId: string | null = null,
-  placementOrientation: RoomOrientation = 0,
   camera: FacilityViewModel["camera"] = {
     zoom: 1,
     panX: 0,
@@ -1531,28 +1527,7 @@ function derivePrototypePlayerView(
     (roomDefinitionId) =>
       getRoomDefinition(roomDefinitionId)?.displayName ?? roomDefinitionId,
   );
-  const buildUnreachableRoomIds = new Set(
-    buildMode ? getFacilityAccessValidation(state).unreachableRoomIds : [],
-  );
-  const roomUpgradeable = (roomDefinitionId: string): boolean => {
-    const definition = getRoomDefinition(roomDefinitionId);
-    return Boolean(
-      definition?.buildable && definition.maximumUpgradeLevel > 1 &&
-        getCurrentRoomUpgradeDefinition(roomDefinitionId)?.upgradeCosts.length,
-    );
-  };
-  const roomUpgradeBenefit = (room: GameState["rooms"][number]) => {
-    const definition = getRoomDefinition(room.roomDefinitionId);
-    return definition && (roomUpgradeable(room.roomDefinitionId) || definition.unlockFacilityLevel === 5)
-      ? describeRoomUpgradeBenefit({
-          roomDefinitionId: room.roomDefinitionId,
-          upgradeLevel: room.upgradeLevel,
-          maxUpgradeLevel: definition.maximumUpgradeLevel,
-          upkeepPerLevel: definition.upkeepPerUpgradeLevel,
-          ...(definition.unlockFacilityLevel === 5 ? { previewOnly: true } : {}),
-        })
-      : undefined;
-  };
+  const access = getCachedFacilityAccessProof(state, PROTOTYPE_DOMAIN_CONTEXT);
   const placedRoomDefinitionIds = new Set(
     state.rooms.map((room) => room.roomDefinitionId),
   );
@@ -2080,8 +2055,8 @@ function derivePrototypePlayerView(
       characterTravelTilesPerFacilityMinute:
         PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.facility
           .characterTravelTilesPerTick,
-      buildMode,
-      selectedRoomInstanceId,
+      buildMode: false,
+      selectedRoomInstanceId: null,
       camera,
       gridColumns: facilityBalance.gridWidth,
       gridRows: facilityBalance.gridHeight,
@@ -2407,12 +2382,12 @@ function derivePrototypePlayerView(
                     : null;
                   return cost !== null && state.cash >= cost;
                 })(),
-                accessProblem: buildUnreachableRoomIds.has(room.id),
+                accessProblem: false,
               },
             ]
           : [];
       }),
-      doors: createFacilityDoorViews(state),
+      doors: access.doors,
       staff: [
         ...state.employees,
         ...(state.departingEmployees ?? []),
@@ -2556,29 +2531,9 @@ function derivePrototypePlayerView(
           }),
         };
       }),
-      placement: selectedRoomDefinitionId
-        ? (() => {
-            const definition = getRoomDefinition(
-              selectedRoomDefinitionId,
-            );
-            const footprint = definition
-              ? getRotatedFootprint(definition, placementOrientation)
-              : null;
-            return definition
-              ? {
-                  definitionId: definition.id,
-                  displayName: definition.displayName,
-                  width: footprint?.width ?? definition.width,
-                  height: footprint?.height ?? definition.height,
-                  kind: definition.kind,
-                  orientation: placementOrientation,
-                  // Doors are placed separately after the room footprint.
-                  doorSide: null,
-                }
-              : null;
-          })()
-        : null,
+      placement: null,
     },
+    buildAccess: access.validation,
     progression: {
       facilityLevelLabel: `Level ${state.facilityLevel}`,
       nextLevelLabel:
@@ -2651,7 +2606,7 @@ function derivePrototypePlayerView(
             : `${ownedCount} / ${definition.maximumInstances} built`,
           atMaximum,
           owned,
-          selected: selectedRoomDefinitionId === definition.id,
+          selected: false,
           enabled:
             !atMaximum &&
             requirementsMet &&
@@ -2683,7 +2638,7 @@ function derivePrototypePlayerView(
             : { nextUpgradeCostLabel: `$${upgradeCost.toLocaleString()}` }),
           canUpgrade: upgradeCost !== null && state.cash >= upgradeCost,
           ...(benefit ? { benefitSummary: benefit.note ? `${benefit.currentLabel} · ${benefit.note}` : benefit.perUpgradeLabel, benefit } : {}),
-          accessProblem: buildUnreachableRoomIds.has(room.id),
+          accessProblem: false,
         };
         return [view];
       })
@@ -2880,78 +2835,7 @@ function derivePrototypePlayerView(
     staffTraining: createStaffTrainingOverview(state),
     messages: createClinicFeedView(state),
     needsYou: createNeedsYouView(state),
-    selectedRoomBuild: (() => {
-      if (!selectedRoomInstanceId) {
-        return null;
-      }
-      const room = state.rooms.find(
-        (candidate) => candidate.id === selectedRoomInstanceId,
-      );
-      const definition = room
-        ? getRoomDefinition(room.roomDefinitionId)
-        : null;
-      if (!room || !definition) {
-        return null;
-      }
-      const upgradeCost = definition.buildable
-        ? getNextRoomUpgradeCost(state, room.id)
-        : null;
-      const nextUpgradeLevel =
-        upgradeCost === null ? undefined : room.upgradeLevel + 1;
-      const resaleValue = getRoomResaleValue(state, room.id);
-      const protectedRoom =
-        facilityBalance.protectedRoomDefinitionIds.includes(
-          room.roomDefinitionId,
-        );
-      const upgradeImprovements =
-        nextUpgradeLevel === undefined
-          ? []
-          : [
-              roomUpgradeBenefit(room)?.perUpgradeLabel ?? "",
-              ...(definition.upkeepPerUpgradeLevel > 0
-                ? [
-                    `Hourly upkeep +$${definition.upkeepPerUpgradeLevel}.`,
-                  ]
-                : []),
-            ];
-      const upgradeable = roomUpgradeable(room.roomDefinitionId);
-      const benefit = roomUpgradeBenefit(room);
-      return {
-        id: room.id,
-        roomDefinitionId: room.roomDefinitionId,
-        displayName: buildRoomNames.get(room.id) ?? definition.displayName,
-        upgradeLevel: room.upgradeLevel,
-        maxUpgradeLevel: upgradeable || definition.unlockFacilityLevel === 5 ? definition.maximumUpgradeLevel : 1,
-        upgradeable,
-        ...(benefit ? { benefit } : {}),
-        canMove: !protectedRoom,
-        accessProblem: buildUnreachableRoomIds.has(room.id),
-        ...(buildMode ? { accessWarning: getRoomAccessWarning(state, room.id) ?? undefined } : {}),
-        nextUpgradeLevel,
-        upgradeCostLabel:
-          upgradeCost === null
-            ? undefined
-            : `$${upgradeCost.toLocaleString()}`,
-        upgradeImprovements,
-        resaleValueLabel:
-          resaleValue === null
-            ? undefined
-            : `$${resaleValue.toLocaleString()} refund`,
-        canUpgrade:
-          upgradeCost !== null && state.cash >= upgradeCost,
-        canSell: !protectedRoom,
-        salePreview: getRoomSalePreview(state, room.id, PROTOTYPE_DOMAIN_CONTEXT) ?? undefined,
-        blockedReason: !definition.buildable
-          ? "Legacy space is retained for this saved campaign and cannot be upgraded."
-          : protectedRoom
-          ? "The Front Desk is the clinic's permanent entrance and cannot be sold."
-          : upgradeCost !== null && state.cash < upgradeCost
-            ? `Need $${(
-                upgradeCost - state.cash
-              ).toLocaleString()} more to upgrade.`
-            : undefined,
-      };
-    })(),
+    selectedRoomBuild: null,
     development: {
       campaignIdLabel:
         state.campaignId.length > 20
@@ -2968,6 +2852,28 @@ function derivePrototypePlayerView(
   };
 }
 
-export function createPrototypePlayerView(...args: Parameters<typeof derivePrototypePlayerView>): PrototypePlayerView {
-  return withSettledStateQueries(args[0], () => derivePrototypePlayerView(...args));
+export function createSettledPrototypePlayerView(
+  state: GameState,
+  selectedEncounterId: string | null,
+  summaryVisible: boolean,
+  selectedRoomDefinitionId: string | null,
+  buildMode = false,
+  selectedRoomInstanceId: string | null = null,
+  placementOrientation: RoomOrientation = 0,
+  camera?: FacilityViewModel["camera"],
+  questionReviewFlags?: readonly QuestionReviewFlag[],
+  casualMode?: boolean | null,
+): PrototypePlayerView {
+  return withSettledStateQueries(state, () => applyBuildPresentation(state,
+    derivePrototypePlayerView(state, selectedEncounterId, summaryVisible, camera, questionReviewFlags, casualMode),
+    selectedRoomDefinitionId, buildMode, selectedRoomInstanceId, placementOrientation));
+}
+
+/** Direct callers own their door rows. The worker uses the shared proof rows
+ * in its immutable view and publishes them through the existing patch path. */
+export function createPrototypePlayerView(...args: Parameters<typeof createSettledPrototypePlayerView>): PrototypePlayerView {
+  const view = createSettledPrototypePlayerView(...args);
+  const doors: FacilityAccessProof["doors"] = view.facility.doors;
+  view.facility.doors = doors.map(door => ({ ...door }));
+  return view;
 }

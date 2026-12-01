@@ -104,6 +104,7 @@ describe("stats1 exact manager acceptance and frozen identities",()=>{
    if (pins.has(p)) continue;
    const url = new URL("../../../" + p, import.meta.url);
    if (p === "apps/player/src/session/cloud/operationalSessionView.ts" ||
+       p === "apps/player/src/session/cloud/operationalViewProjection.ts" ||
        p === "apps/player/src/session/cloud/uploadRaces.test.ts" ||
        p === "packages/game-domain/src/colleagueNames.ts" ||
        p === "packages/game-domain/src/doors.ts" ||

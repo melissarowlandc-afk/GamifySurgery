@@ -1,7 +1,7 @@
 import Phaser from "phaser";
 import { retainGraphicsViewportBounds } from "./graphicsViewportCulling";
 import { desktopMapShade, facilityCameraSignature } from "./desktopMapShade";
-import { CAMERA_ZOOM_SETTLE_MS, retainedCameraTransform, projectCameraPoint, projectCameraRect, unprojectCameraPoint,
+import { CAMERA_ZOOM_SETTLE_MS, DESKTOP_WHEEL_SETTLE_MS, retainedCameraTransform, projectCameraPoint, projectCameraRect, unprojectCameraPoint,
   type CameraPoint, type CameraRect } from "./retainedCamera";
 import { mapSessionAction } from "../session/sessionActions";
 import { roomThumbnailStage } from "./roomThumbnailCapture";
@@ -1802,7 +1802,10 @@ export class FacilityScene extends Phaser.Scene {
       this.lastHeight = height;
       this.lastProjectionRequest = request;
       this.crispZoomPending = this.renderedLayout !== undefined && this.layout.tileSize !== this.renderedLayout.tileSize;
-      if (!campaignChanged && projected && this.crispZoomPending) this.cameraGestureUntil = this.cameraNow() + CAMERA_ZOOM_SETTLE_MS;
+      if (!campaignChanged && projected && this.crispZoomPending &&
+        (this.bridge.mobileInput === true || request !== this.lastPublishedCameraRequest)) {
+        this.cameraGestureUntil = this.cameraNow() + CAMERA_ZOOM_SETTLE_MS;
+      }
       this.syncRetainedCamera();
     }
     if (force) this.staticWorldPending = "forced";
@@ -8706,11 +8709,15 @@ export class FacilityScene extends Phaser.Scene {
     this.input.on(
       "wheel",
       (
-        _pointer: Phaser.Input.Pointer,
+        pointer: Phaser.Input.Pointer,
         _objects: Phaser.GameObjects.GameObject[],
         _deltaX: number,
         deltaY: number,
-      ) => this.handleWheel(deltaY),
+      ) => {
+        const deliveredAt = pointer.event?.timeStamp;
+        if (deliveredAt === undefined) this.handleWheel(deltaY);
+        else this.handleWheel(deltaY, deliveredAt);
+      },
     );
     this.input.on("gameout", () => {
       this.placementGhost = null;
@@ -9374,8 +9381,12 @@ export class FacilityScene extends Phaser.Scene {
     });
   }
 
-  private handleWheel(deltaY: number): void {
+  private handleWheel(deltaY: number, deliveredAt?: number): void {
     const direction = deltaY > 0 ? -1 : 1;
+    // Phaser's clock is sampled on the last frame. Use the wheel's later input
+    // time, bounded by the current performance clock (older DOMs use epoch time).
+    const gestureUntil = deliveredAt === undefined || !Number.isFinite(deliveredAt) ? undefined
+      : Math.max(this.cameraNow(), Math.min(deliveredAt, performance.now())) + DESKTOP_WHEEL_SETTLE_MS;
     this.applyCamera({
       ...this.cameraView,
       zoom: Math.max(
@@ -9385,10 +9396,10 @@ export class FacilityScene extends Phaser.Scene {
           Math.round((this.cameraView.zoom + direction * 0.1) * 10) / 10,
         ),
       ),
-    }, true);
+    }, true, gestureUntil);
   }
 
-  private applyCamera(camera: FacilityCameraView, deferPublication = false): void {
+  private applyCamera(camera: FacilityCameraView, deferPublication = false, gestureUntil?: number): void {
     // A React echo of the previous input may arrive before Phaser's next
     // update. Consume that request before assigning this newer gesture so
     // calculateLayout cannot overwrite it with the previous input's camera.
@@ -9396,7 +9407,7 @@ export class FacilityScene extends Phaser.Scene {
     this.cameraCampaignId = this.bridge.viewModel.campaignId;
     this.cameraView = camera;
     this.layout = this.calculateLayout(Math.max(1, Math.floor(this.scale.width)), Math.max(1, Math.floor(this.scale.height)));
-    this.cameraGestureUntil = this.cameraNow() + CAMERA_ZOOM_SETTLE_MS;
+    this.cameraGestureUntil = gestureUntil ?? this.cameraNow() + CAMERA_ZOOM_SETTLE_MS;
     this.crispZoomPending = this.layout.tileSize !== this.worldLayout.tileSize;
     this.syncRetainedCamera();
     this.interactionHintText?.setVisible(false);

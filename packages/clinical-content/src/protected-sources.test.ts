@@ -8,7 +8,7 @@ import {
 
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
 // Seal the reviewed path set separately so a missing or substituted row fails.
-const protectedPathSetSha256 = "038c5d2b490217aff9a8a81202b56ceb40431d7f21b1afc9215697e07e2a3a47";
+const protectedPathSetSha256 = "f0c58f39b1183c23828e7c8d1ef1f0db66d7fdab1fbbd88b14a690f535d3d8b7";
 
 test("preserves the exact current bytes and required absences of protected sources", () => {
   const entries = readProtectedSources();

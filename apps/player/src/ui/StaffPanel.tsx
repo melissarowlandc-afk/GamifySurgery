@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { PixelAvatar } from "./PixelAvatar";
 import { ExecutiveManagementFacts } from "./ExecutiveManagementFacts";
 import { formatFacilityDuration } from "../session/facilityDuration";
+import { equalParsedJson } from "../session/cloud/codecWorkerJsonEqual";
+import type { CodecJson } from "../session/cloud/codecJson";
 import type {
   StaffMemberView,
   StaffRoleGroupView,
@@ -44,7 +46,7 @@ function payroll(employees: StaffMemberView[]): number | null {
  * Employee roster. Hiring, salary, firing and training remain domain
  * commands; this panel does not calculate caps, salary, morale or prices.
  */
-export function StaffPanel({
+export const StaffPanel = memo(function StaffPanel({
   roles,
   staffTraining = null,
   highlightedRoleId,
@@ -249,7 +251,15 @@ export function StaffPanel({
       </div>
     </section>
   );
-}
+}, (before, after) => {
+  // Worker patches preserve these references. Device sessions can project the
+  // same roster into fresh objects when a guidance receipt changes the state.
+  const keys = Object.keys(before) as (keyof StaffPanelProps)[];
+  return keys.length === Object.keys(after).length && keys.every(key => Object.hasOwn(after, key) && (
+    Object.is(before[key], after[key]) || ((key === "roles" || key === "staffTraining") &&
+      equalParsedJson(before[key] as unknown as CodecJson, after[key] as unknown as CodecJson))
+  ));
+});
 
 interface StaffMemberCardProps {
   employee: StaffMemberView;

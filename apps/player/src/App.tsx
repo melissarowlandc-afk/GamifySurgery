@@ -33,6 +33,8 @@ import { QuestionFlagProvider } from "./session/QuestionFlagProvider";
 import { CloudAccountProvider, downloadCloudRecovery, useCloudAccount, type CloudOpeningDiagnostic } from "./session/cloud/CloudAccount";
 import { CloudSyncCoordinator } from "./session/cloud/coordinator";
 import { CloudGameSession, cloudCampaignMetadata } from "./session/cloud/gameSession";
+import { OperationalSessionView } from "./session/cloud/operationalSessionView";
+import type { OperationalViewArguments } from "./session/cloud/operationalViewProjection";
 import { importLocalCloudCampaign, optionalLocalCloudStorage, profileForCloudCampaign, type LocalCloudSource } from "./session/cloud/importCampaigns";
 import { CloudCampaignEntry } from "./ui/CloudCampaignEntry";
 import { cloudEntryError } from "./ui/cloudEntryError";
@@ -80,15 +82,15 @@ export function ActivePrototypeGame({
     buildDoorSlotReader(session.state, preferredRoomId), [buildDoorSlotReader, session.state]);
   const cloudAccount = useCloudAccount();
   const casualMode = useCasualMode();
+  const [localPlayerView] = useState(() => new OperationalSessionView(() => {}, (...args) => createPrototypePlayerView(...args)));
   useEffect(() => {
     if (!cloudSession || !cloudAccount) return;
     cloudAccount.attach(cloudSession);
     return () => cloudAccount.attach(null);
   }, [cloudSession, cloudAccount?.runtime]);
   const view = useMemo(
-    () =>
-      (cloudSession ? cloudSession.playerView.bind(cloudSession) : createPrototypePlayerView)(
-        session.state,
+    () => {
+      const args: OperationalViewArguments = [
         session.state.openChartEncounterId,
         session.summaryVisible,
         session.selectedRoomDefinitionId,
@@ -98,7 +100,9 @@ export function ActivePrototypeGame({
         undefined,
         session.questionReviewFlags,
         casualMode,
-      ),
+      ];
+      return cloudSession ? cloudSession.playerView(session.state, ...args) : localPlayerView.read(session.state, args);
+    },
     [
       session.buildMode,
       session.placementOrientation,
@@ -108,6 +112,8 @@ export function ActivePrototypeGame({
       session.state,
       session.summaryVisible,
       casualMode,
+      cloudSession,
+      localPlayerView,
     ],
   );
   const clockMultiplier = getTutorialClockMultiplier(session.state, session.tutorialsEnabled);

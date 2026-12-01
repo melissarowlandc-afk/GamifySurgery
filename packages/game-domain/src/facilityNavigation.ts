@@ -46,7 +46,7 @@ export function facilityNavigationKey(rooms: readonly PlacedRoom[], doors: reado
   const ids = [...new Set(rooms.map(room => room.roomDefinitionId))];
   const definitions = ids.map(id => getDefinition(id));
   const key = JSON.stringify([
-    rooms.map(room => [room.id, room.roomDefinitionId, room.x, room.y, room.orientation, room.doorSide, room.upgradeLevel]),
+    rooms.map(room => [room.id, room.roomDefinitionId, room.x, room.y, room.orientation, room.doorSide]),
     doors.map(door => [door.id, door.roomId, door.side, door.offset, door.exterior]),
     definitions.map((definition, i) => [ids[i], definition ? [definition.kind, definition.width, definition.height, definition.navigation] : null]),
   ]);

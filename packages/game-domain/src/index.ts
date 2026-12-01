@@ -24,6 +24,7 @@ export * from "./departure-risk-alerts";
 export * from "./diagnostic-timing";
 export * from "./diagnostic-result-dispositions";
 export * from "./facility-alert-conditions";
+export { getCachedFacilityAccessProof, type FacilityAccessProof } from "./facility-access-cache";
 export * from "./facility-automation";
 export * from "./facility-experience";
 export * from "./fsrs-adapter";

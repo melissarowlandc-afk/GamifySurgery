@@ -473,6 +473,7 @@ export function validateFacilityAccess(
   gridWidth: number,
   gridHeight: number,
   protectedRoomDefinitionIds: ReadonlySet<string>,
+  onSavedDoor?: (door: DoorState, validation: DoorPlacementValidation) => void,
 ): FacilityAccessValidation {
   const issues: string[] = [];
   const adjacency = new Map<string, Set<string>>();
@@ -481,20 +482,12 @@ export function validateFacilityAccess(
   }
 
   const validExteriorRoomIds = new Set<string>();
-  const doorConnections = new Map<
-    string,
-    Array<{ door: DoorState; adjacentRoomId: string | null }>
-  >();
+  const preview = doors.length ? prepareDoorPlacementPreview(
+    rooms, doors, getDefinition, gridWidth, gridHeight, protectedRoomDefinitionIds,
+  ) : null;
   for (const door of doors) {
-    const validation = validateDoorPlacement(
-      door,
-      rooms,
-      doors,
-      getDefinition,
-      gridWidth,
-      gridHeight,
-      protectedRoomDefinitionIds,
-    );
+    const validation = preview!.validate(door);
+    onSavedDoor?.(door, validation);
     if (!validation.valid) {
       const owner = rooms.find(room => room.id === door.roomId);
       const name = owner ? getDefinition(owner.roomDefinitionId)?.displayName ?? owner.roomDefinitionId : door.roomId;
@@ -502,12 +495,6 @@ export function validateFacilityAccess(
         ? "Restore the Front Desk exterior entrance." : "Reposition or remove this door with the Doors tool."}`);
       continue;
     }
-    const connections = doorConnections.get(door.roomId) ?? [];
-    connections.push({
-      door,
-      adjacentRoomId: validation.adjacentRoomId,
-    });
-    doorConnections.set(door.roomId, connections);
     if (door.exterior) {
       validExteriorRoomIds.add(door.roomId);
     } else if (validation.adjacentRoomId) {
@@ -516,12 +503,6 @@ export function validateFacilityAccess(
         roomNode(door.roomId),
         roomNode(validation.adjacentRoomId),
       );
-      const reverse = doorConnections.get(validation.adjacentRoomId) ?? [];
-      reverse.push({
-        door,
-        adjacentRoomId: door.roomId,
-      });
-      doorConnections.set(validation.adjacentRoomId, reverse);
     }
   }
 

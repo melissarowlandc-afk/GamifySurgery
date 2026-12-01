@@ -4,7 +4,7 @@ import { PROTOTYPE_DOMAIN_CONTEXT } from "./context";
 import { getDiagnosticOrderPlans } from "./diagnostic-timing";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
 import { getDoorCells } from "./doors";
-import { facilityDefinitionReader } from "./facilityNavigation";
+import { facilityDefinitionReader, withFacilityNavigationScope } from "./facilityNavigation";
 import { giftContactAtLocation, giftContactPath, giftNativeExitPath } from "./gift-retail";
 import { findLevelFiveSupportExitPath, findLevelFiveSupportPath, getLevelFiveSupportExitDoorId,
   getLevelFiveSupportRoomAt, getLevelFiveSupportTarget } from "./level-five-support";
@@ -318,6 +318,10 @@ export function doorEditedWhilePaused(state: GameState): boolean {
 }
 
 export function getBuildExitAccessValidation(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT) {
+  return withFacilityNavigationScope(() => validateBuildExitAccess(state, context));
+}
+
+function validateBuildExitAccess(state: GameState, context: DomainContext) {
   const access = getFacilityAccessValidation(state, context);
   if (!access.valid) return access;
   const cells = publicEntrance(state, context);
