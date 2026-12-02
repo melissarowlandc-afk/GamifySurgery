@@ -1,10 +1,49 @@
 /** Phaser 4.2 Graphics command stream. Checked against the installed Commands
  * table in tests. Unsupported transforms/commands conservatively disable culling. */
 export interface GraphicsBounds { left: number; top: number; right: number; bottom: number }
-export function measureGraphicsBounds(buffer: readonly number[]): GraphicsBounds | null {
+
+const fragmentCommandSizes = [8, 1, 1, 5, 3, 3, 4, 3, 1, 1, 7, 7];
+
+/** Keep native Canvas path replay and omit disjoint rectangles before Canvas
+ * sees them. The room painter sets its own styles and begins its own paths.
+ * Commands outside this grammar keep their original span intact. */
+export function appendGraphicsFragment(buffer: readonly number[], start: number, end: number,
+  region: GraphicsBounds, target: number[]): void {
+  const mark = target.length;
+  let fillStyle = -1;
+  for (let i = start; i < end;) {
+    const command = buffer[i]!;
+    const size = fragmentCommandSizes[command];
+    if (!size || i + size > end) {
+      target.length = mark;
+      for (let n = start; n < end; n++) target.push(buffer[n]!);
+      return;
+    }
+    if (command === 7) { // FILL_STYLE
+      fillStyle = i;
+      i += size;
+      continue;
+    }
+    if (command === 3) { // FILL_RECT
+      const x = buffer[i + 1]!, y = buffer[i + 2]!;
+      const x2 = x + buffer[i + 3]!, y2 = y + buffer[i + 4]!;
+      if (Math.max(x, x2) < region.left || Math.min(x, x2) > region.right ||
+        Math.max(y, y2) < region.top || Math.min(y, y2) > region.bottom) {
+        i += size;
+        continue;
+      }
+    }
+    if (fillStyle !== -1) {
+      target.push(7, buffer[fillStyle + 1]!, buffer[fillStyle + 2]!);
+      fillStyle = -1;
+    }
+    for (const limit = i + size; i < limit; i++) target.push(buffer[i]!);
+  }
+}
+export function measureGraphicsBounds(buffer: readonly number[], start = 0, end = buffer.length): GraphicsBounds | null {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, stroke = 1;
   const point = (x: number, y: number) => { left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y); };
-  for (let i = 0; i < buffer.length;) {
+  for (let i = start; i < end;) {
     const command = buffer[i++]!;
     switch (command) {
       case 0: { // ARC (including the full circle is conservative).
@@ -22,7 +61,7 @@ export function measureGraphicsBounds(buffer: readonly number[]): GraphicsBounds
       case 1: case 2: case 8: case 9: case 14: case 15: break;
       default: return null;
     }
-    if (i > buffer.length) return null;
+    if (i > end) return null;
   }
   if (![left, top, right, bottom, stroke].every(Number.isFinite)) return null;
   // Canvas' default miter limit is 10. Include stroke joins and pixel rounding,
@@ -74,10 +113,18 @@ export function graphicsOutsideCamera(bounds: GraphicsBounds | null, graphics: O
 }
 const entries = new WeakMap<Graphics, { bounds: GraphicsBounds | null }>();
 
+export function retainedGraphicsBounds(graphics: Graphics): GraphicsBounds | null {
+  return entries.get(graphics)?.bounds ?? measureGraphicsBounds(graphics.commandBuffer);
+}
+
 /** Bounds computed after a static redraw, never per gesture/frame. Does not
  * change commands/depth/visibility or allocate render textures. clear() fences
  * edits and isolated QA drawings until the next bound calculation. */
 export function retainGraphicsViewportBounds(graphics: Graphics): void {
+  retainMeasuredGraphicsViewportBounds(graphics);
+}
+
+export function retainMeasuredGraphicsViewportBounds(graphics: Graphics, bounds?: GraphicsBounds | null): void {
   // Phaser's public declaration omits this internal Canvas method.
   if (typeof graphics.renderCanvas !== "function" || !Array.isArray(graphics.commandBuffer)) return;
   let entry = entries.get(graphics);
@@ -90,5 +137,5 @@ export function retainGraphicsViewportBounds(graphics: Graphics): void {
       return render.call(this, renderer, source, camera, parentMatrix, target, allowClip);
     };
   }
-  entry.bounds = measureGraphicsBounds(graphics.commandBuffer);
+  entry.bounds = bounds === undefined ? measureGraphicsBounds(graphics.commandBuffer) : bounds;
 }

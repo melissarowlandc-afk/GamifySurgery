@@ -220,39 +220,62 @@ async function dragPhoneRoom(page: Page, roomId: string, target: Point) {
   const definition = getRoomDefinition(room.roomDefinitionId)!;
   const from = { x: room.x + definition.width / 2, y: room.y + definition.height / 2 };
   const to = { x: target.x + definition.width / 2, y: target.y + definition.height / 2 };
-  // Center the complete drag on the real canvas. This is presentation-only
-  // framing; all ghost movement goes through Chromium's native touch input.
-  await page.evaluate(({ from, to }) => {
-    const host = document.querySelector('[data-testid="facility-canvas"]') as any;
-    const scene = host.__facilityGame.scene.getScene("facility-scene");
-    scene.applyCamera({ ...scene.cameraView, panX: 0, panY: 0 });
-    const layout = scene.layout;
-    scene.applyCamera({ ...scene.cameraView,
-      panX: scene.scale.width / 2 - (layout.originX + (from.x + to.x) / 2 * layout.tileSize),
-      panY: scene.scale.height * 0.4 - (layout.originY + (from.y + to.y) / 2 * layout.tileSize) });
-    scene.refreshLayout(true);
-  }, { from, to });
-  // Move selection and control sizing can still change the camera on the next
-  // frame. Read actual layout/viewport coordinates after those frames, not the
-  // transient coordinates returned immediately after applyCamera.
-  await animationFrames(page, 3);
-  const points = await page.evaluate(({ from, to }) => {
-    const host = document.querySelector('[data-testid="facility-canvas"]') as any;
-    const scene = host.__facilityGame.scene.getScene("facility-scene");
-    const canvas = host.querySelector("canvas") as HTMLCanvasElement;
-    const bounds = canvas.getBoundingClientRect(), layout = scene.layout;
-    const project = (tile: Point) => ({
-      x: bounds.left + (layout.originX + tile.x * layout.tileSize) * bounds.width / scene.scale.width,
-      y: bounds.top + (layout.originY + tile.y * layout.tileSize) * bounds.height / scene.scale.height,
-    });
-    const start = project(from), end = project(to);
-    for (const [name, point] of [["start", start], ["end", end]] as const) {
-      if (document.elementFromPoint(point.x, point.y) !== canvas) throw new Error(`Phone room drag ${name} is not on uncovered canvas: ${JSON.stringify({ from, to, start, end })}`);
-    }
-    return { start, end, from, to, tileSize: layout.tileSize, origin: { x: layout.originX, y: layout.originY } };
-  }, { from, to });
   const touch = await page.context().newCDPSession(page);
   try {
+    const points = await page.evaluate(async ({ roomId, from, to }) => {
+      const host = document.querySelector('[data-testid="facility-canvas"]') as any;
+      const scene = host.__facilityGame.scene.getScene("facility-scene");
+      const canvas = host.querySelector("canvas") as HTMLCanvasElement;
+      const readProjection = () => {
+        const bounds = canvas.getBoundingClientRect();
+        const { originX, originY, tileSize } = scene.layout;
+        const { width, height } = scene.scale;
+        const project = (tile: Point) => ({
+          x: bounds.left + (originX + tile.x * tileSize) * bounds.width / width,
+          y: bounds.top + (originY + tile.y * tileSize) * bounds.height / height,
+        });
+        const start = project(from), end = project(to);
+        return { start, end, width, height, sceneTime: scene.time.now,
+          ghostReady: scene.bridge.viewModel.placement?.movingRoomId === roomId && Boolean(scene.bridge.mobileBuild?.ghost),
+          startUncovered: document.elementFromPoint(start.x, start.y) === canvas,
+          endUncovered: document.elementFromPoint(end.x, end.y) === canvas };
+      };
+
+      const maxFrames = 120, maxFramingAttempts = 3;
+      let framingAttempts = 0;
+      let previous: ReturnType<typeof readProjection> | undefined, last: typeof previous;
+      for (let frame = 0; frame < maxFrames; frame++) {
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const current = last = readProjection();
+        if (!current.ghostReady) { previous = undefined; continue; }
+        // Browser animation callbacks can outpace the phone scene's updates.
+        if (previous?.sceneTime === current.sceneTime) continue;
+        const stable = previous && current.width === previous.width && current.height === previous.height &&
+          current.start.x === previous.start.x && current.start.y === previous.start.y &&
+          current.end.x === previous.end.x && current.end.y === previous.end.y;
+        previous = current;
+        if (!stable) continue;
+        if (framingAttempts > 0 && current.startUncovered && current.endUncovered) {
+          return { start: current.start, end: current.end };
+        }
+        if (framingAttempts === maxFramingAttempts) break;
+
+        // Center the drag relative to the settled projection. A zero-pan
+        // calibration can itself trigger the phone's pending ghost fit.
+        const camera = scene.cameraView;
+        const { originX, originY, tileSize } = scene.layout;
+        const midpointX = originX + (from.x + to.x) / 2 * tileSize;
+        const midpointY = originY + (from.y + to.y) / 2 * tileSize;
+        scene.applyCamera({ ...camera,
+          panX: camera.panX + current.width / 2 - midpointX,
+          panY: camera.panY + current.height * 0.4 - midpointY });
+        scene.refreshLayout(true);
+        framingAttempts++;
+        previous = undefined;
+      }
+      throw new Error(`Phone room drag could not stabilize on uncovered canvas after ${framingAttempts} framing attempts ` +
+        `(limits: ${maxFramingAttempts} attempts, ${maxFrames} animation frames): ${JSON.stringify({ roomId, from, to, last })}`);
+    }, { roomId, from, to });
     const point = (x: number, y: number) => ({ x, y, id: 1, radiusX: 1, radiusY: 1, force: 1 });
     await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point(points.start.x, points.start.y)] });
     for (let step = 1; step <= 12; step++) {

@@ -1,5 +1,7 @@
 import Phaser from "phaser";
-import { retainGraphicsViewportBounds } from "./graphicsViewportCulling";
+import { measureGraphicsBounds, retainGraphicsViewportBounds, retainMeasuredGraphicsViewportBounds, type GraphicsBounds } from "./graphicsViewportCulling";
+import { changedRoomPaintBounds, combineRoomPaintDamage, RoomBandRaster, roomBackdropBounds,
+  type RoomPaintDamage, type RoomRasterListener } from "./roomBandRaster";
 import { desktopMapShade, facilityCameraSignature } from "./desktopMapShade";
 import { CAMERA_ZOOM_SETTLE_MS, DESKTOP_WHEEL_SETTLE_MS, retainedCameraTransform, projectCameraPoint, projectCameraRect, unprojectCameraPoint,
   type CameraPoint, type CameraRect } from "./retainedCamera";
@@ -532,6 +534,7 @@ interface RoomPaintSpan extends CommandSpan {
   index: number;
   fixtureOrder: number;
   selectionLength: number;
+  bounds?: GraphicsBounds | null;
 }
 
 interface RoomStarSpan extends CommandSpan {
@@ -600,6 +603,8 @@ export class FacilityScene extends Phaser.Scene {
   private worldGraphics?: Phaser.GameObjects.Graphics;
   private readonly roomPaintBands: Phaser.GameObjects.Graphics[] = [];
   private readonly roomPaintSpans = new Map<string, RoomPaintSpan>();
+  private roomBandRaster?: RoomBandRaster;
+  private roomRasterListener?: RoomRasterListener;
   private groundShadowCommands = 0;
   private authoredGridCommands = 0;
   /** Separate layers keep authored floor/wall bitmaps independent from domain rooms. */
@@ -608,8 +613,8 @@ export class FacilityScene extends Phaser.Scene {
   private exteriorGraphics?: Phaser.GameObjects.Graphics;
   private locatorGraphics?: Phaser.GameObjects.Graphics;
   private ghostGraphics?: Phaser.GameObjects.Graphics;
-  /** Separate native command streams allow offscreen floor/wall culling. They
-   * share the existing camera; no raster cache or extra pixel backing store. */
+  /** Separate native command streams allow offscreen floor/wall culling and
+   * remain the source for the bounded raster and vector fallback. */
   private readonly phoneRoomFloors = new Map<string, Phaser.GameObjects.Graphics>();
   private phoneActorWindow = "";
   private readonly fixtureGraphics = new Map<
@@ -865,6 +870,7 @@ export class FacilityScene extends Phaser.Scene {
     }
     const stage = roomThumbnailStage(room.width, room.height);
     if (!this.sys.isPaused()) this.sys.pause();
+    this.roomBandRaster?.release();
     this.scale.resize(stage.width, stage.height);
     this.renderedLayout = undefined;
     this.cameras.main.setViewport(0, 0, stage.width, stage.height)
@@ -977,6 +983,21 @@ export class FacilityScene extends Phaser.Scene {
     this.worldFloorGraphics = this.add
       .graphics()
       .setDepth(FACILITY_DEPTH_WORLD);
+    const { renderer, canvas } = this.game;
+    const displayList = this.sys.displayList?.list;
+    if (displayList && "gameContext" in renderer && canvas.width > 0 && canvas.height > 0) {
+      const anchor = this.add.graphics().setDepth(FACILITY_DEPTH_WORLD + .0000005);
+      const raster = this.roomBandRaster = RoomBandRaster.install(canvas, anchor, displayList,
+        this.cameras.main, this.bridge.mobileInput === true, () => this.nativeRoomBands(),
+        () => this.roomPaintSpans.values(),
+        () => this.worldLayout.tileSize, () => this.isCameraGestureActive());
+      raster.listener = this.roomRasterListener;
+      raster.backdrop.add(this.terrainGraphics).add(this.worldFloorGraphics);
+      this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+        raster.release();
+        this.roomBandRaster = undefined;
+      });
+    }
     this.worldGraphics = this.add.graphics().setDepth(FACILITY_DEPTH_WORLD + 1);
     this.architectureGraphics = this.add
       .graphics()
@@ -1657,6 +1678,11 @@ export class FacilityScene extends Phaser.Scene {
     }));
   }
 
+  public debugObserveRoomBandRaster(listener: RoomRasterListener | undefined): void {
+    this.roomRasterListener = listener;
+    if (this.roomBandRaster) this.roomBandRaster.listener = listener;
+  }
+
   /** The first eligible frame after a lifecycle boundary establishes a new time anchor. */
   public resetMotionClock = (): void => {
     this.lastMotionFrameTime = undefined;
@@ -1828,7 +1854,15 @@ export class FacilityScene extends Phaser.Scene {
     const full = staticRedraw || this.crispZoomPending || campaignChanged || roomGeometryChanged ||
       next.doors.geometry !== previous?.doors.geometry || redrawWithoutSpans;
     const placementChanged = next.placement !== previous?.placement;
+    let roomDamage: RoomPaintDamage;
     if (full) {
+      // A Build edit in the same paint plane can preserve every unaffected
+      // pixel, including the command spans of neighbouring rooms.
+      const local = this.roomBandRaster?.hasBacking && previous && this.renderedLayout && !staticRedraw &&
+        !redrawWithoutSpans && !campaignChanged && this.renderedLayout.tileSize === this.layout.tileSize &&
+        this.renderedLayout.originX === this.layout.originX && this.renderedLayout.originY === this.layout.originY &&
+        next.dimensions === previous.dimensions && next.grid === previous.grid;
+      if (!local) this.roomBandRaster?.invalidate(null);
       this.rebaseWorld();
       this.drawWorld();
     } else if (previous && next !== previous) {
@@ -1836,13 +1870,18 @@ export class FacilityScene extends Phaser.Scene {
         this.paintBuildGrid();
         this.paintGroundDetails();
         this.paintScope(entrancePaint, () => this.drawEntrancePlanters());
+        roomDamage = null;
       } else if (next.doorTools !== previous.doorTools) {
         this.paintDoorHighlights();
       }
-      this.refreshRoomPaint(previous, next);
-      if (next.selection !== previous.selection) this.refreshRoomSelection(previous.selection, next.selection);
+      const patchedRooms = this.refreshRoomPaint(previous, next);
+      if (roomDamage !== null) roomDamage = patchedRooms;
+      if (next.selection !== previous.selection) {
+        roomDamage = combineRoomPaintDamage(roomDamage, this.refreshRoomSelection(previous.selection, next.selection));
+      }
       if (next.environment !== previous.environment) this.paintEnvironment();
     }
+    if (roomDamage !== undefined) this.roomBandRaster?.invalidate(roomDamage);
     this.paintedWorld = next;
 
     if (full && this.bridge.mobileInput === true && this.mobileArtFirstRoomAt === undefined &&
@@ -2020,8 +2059,14 @@ export class FacilityScene extends Phaser.Scene {
     });
     this.groundShadowCommands = editableCommands(graphics)?.length ?? 0;
     if (this.terrainGraphics) retainGraphicsViewportBounds(this.terrainGraphics);
-    this.paintGroundDetails();
-    this.drawRoomPaint();
+    const compare = this.roomBandRaster?.canPatchBacking === true;
+    const groundDamage = this.paintGroundDetails(compare);
+    let roomDamage = this.drawRoomPaint(compare);
+    const previousRooms = this.paintedWorld?.rooms, nextRooms = this.worldSignatures?.rooms;
+    if (compare && previousRooms && nextRooms && previousRooms.geometry !== nextRooms.geometry) {
+      roomDamage = combineRoomPaintDamage(roomDamage, this.groundShadowDamage(previousRooms.rows, nextRooms.rows));
+    }
+    if (compare) this.roomBandRaster?.invalidate(combineRoomPaintDamage(groundDamage, roomDamage));
     this.paintBuildGrid();
     this.paintScope(invalidDoorPaint, () => this.drawInvalidDoorMarkers());
     this.environmentFixtureOrder = this.fixtureStableOrder;
@@ -2035,35 +2080,62 @@ export class FacilityScene extends Phaser.Scene {
     this.trimMobileAtlases();
   }
 
-  private drawRoomPaint(): void {
+  private *nativeRoomBands(): Iterable<Phaser.GameObjects.Graphics> {
+    if (this.roomPaintBands.length) yield* this.roomPaintBands;
+    else for (const span of this.roomPaintSpans.values()) yield span.graphics;
+  }
+
+  private drawRoomPaint(compare: boolean): RoomPaintDamage {
     const { width, height, tileSize } = this.worldLayout;
     const reducedPhone = this.bridge.mobileInput === true && phoneMemoryProfile().mode === "reduced";
     const partitioned = this.bridge.mobileInput !== true && (width > this.scale.width ||
       height + tileSize * SURGERY_CENTER_WALL_GEOMETRY.northEnvelopeTiles > this.scale.height);
     const model = this.bridge.viewModel;
     const { roomIndices } = this.getDoorPresentationIndex();
-    for (const id of this.roomPaintSpans.keys()) if (!roomIndices.has(id)) this.clearPaintScope(id);
-    this.roomPaintSpans.clear();
+    let damage: RoomPaintDamage;
+    for (const [id, span] of this.roomPaintSpans) {
+      if (roomIndices.has(id)) continue;
+      if (compare && damage !== null) damage = combineRoomPaintDamage(damage,
+        changedRoomPaintBounds(span.graphics.commandBuffer, span.start, span.length, [], 0, 0));
+      this.clearPaintScope(id);
+      this.roomPaintSpans.delete(id);
+    }
+    if (!compare) this.roomPaintSpans.clear();
+    // Keep only references to the old buffers during a geometry edit. The
+    // normal painter creates the new spans in the same Graphics objects.
+    const oldBuffers = compare ? new Map<Phaser.GameObjects.Graphics, number[]>() : undefined;
+    const preserveBuffer = (band?: Phaser.GameObjects.Graphics): void => {
+      if (!oldBuffers || !band) return;
+      oldBuffers.set(band, band.commandBuffer);
+      band.commandBuffer = [];
+    };
+    const cameraFilter = this.roomBandRaster ? this.cameras.main.id : 0;
     const rooms = [...model.rooms].sort((left, right) =>
       left.tileY - right.tileY || left.tileX - right.tileX || left.instanceId.localeCompare(right.instanceId));
     const phoneRooms = new Set<string>();
     let bandCount = 0;
     let bandRow = NaN, bandColumn = NaN;
+    let bandBounds: RoomPaintDamage;
     let graphics: Phaser.GameObjects.Graphics | undefined;
     let previous: RoomPaintSpan | undefined;
     for (const [index, room] of rooms.entries()) {
       const column = Math.floor(room.tileX / 8);
       if (reducedPhone) {
+        preserveBuffer(this.phoneRoomFloors.get(room.instanceId));
         graphics = this.getSortableGraphics(this.phoneRoomFloors, phoneRooms, room.instanceId)
           .setDepth(FACILITY_DEPTH_WORLD + (index + 1) * .000001);
+        if (cameraFilter) graphics.cameraFilter |= cameraFilter;
       } else if (!graphics || partitioned && (room.tileY !== bandRow || column !== bandColumn)) {
-        if (graphics) retainGraphicsViewportBounds(graphics);
+        if (graphics) retainMeasuredGraphicsViewportBounds(graphics, cameraFilter ? bandBounds ?? null : undefined);
+        bandBounds = undefined;
         bandRow = room.tileY;
         bandColumn = column;
         graphics = this.roomPaintBands[bandCount] ??= this.add.graphics()
           .setDepth(FACILITY_DEPTH_WORLD + (bandCount + 1) * .000001);
         bandCount += 1;
+        preserveBuffer(graphics);
         graphics.clear();
+        if (cameraFilter) graphics.cameraFilter |= cameraFilter;
       }
       const commands = editableCommands(graphics);
       const span: RoomPaintSpan = { graphics, index, start: commands?.length ?? 0, length: 0,
@@ -2071,13 +2143,28 @@ export class FacilityScene extends Phaser.Scene {
       if (previous?.graphics === graphics) previous.next = span;
       this.paintRoom(span, room);
       span.length = (commands?.length ?? 0) - span.start;
+      if (cameraFilter && commands && span.length) {
+        span.bounds = measureGraphicsBounds(commands, span.start, span.start + span.length);
+        if (!reducedPhone) bandBounds = combineRoomPaintDamage(bandBounds, span.bounds);
+      }
+      if (oldBuffers) {
+        const old = this.roomPaintSpans.get(room.instanceId);
+        if (damage !== null && commands) {
+          const before = old ? oldBuffers.get(old.graphics) ?? old.graphics.commandBuffer : [];
+          damage = combineRoomPaintDamage(damage,
+            changedRoomPaintBounds(before, old?.start ?? 0, old?.length ?? 0, commands, span.start, span.length));
+        }
+        // Match the native depth order on reduced phones after a move/Undo.
+        this.roomPaintSpans.delete(room.instanceId);
+      }
       this.roomPaintSpans.set(room.instanceId, span);
       previous = span;
-      if (reducedPhone) retainGraphicsViewportBounds(graphics);
+      if (reducedPhone) retainMeasuredGraphicsViewportBounds(graphics, span.bounds);
     }
-    if (graphics && !reducedPhone) retainGraphicsViewportBounds(graphics);
+    if (graphics && !reducedPhone) retainMeasuredGraphicsViewportBounds(graphics, cameraFilter ? bandBounds ?? null : undefined);
     while (this.roomPaintBands.length > bandCount) this.roomPaintBands.pop()!.destroy();
     this.removeInactiveGraphics(this.phoneRoomFloors, phoneRooms);
+    return damage;
   }
 
   private paintRoom(span: RoomPaintSpan, room: FacilityRoomView): void {
@@ -2088,8 +2175,22 @@ export class FacilityScene extends Phaser.Scene {
     span.selectionLength = (commands?.length ?? 0) - start;
   }
 
-  private paintGroundDetails(): void {
-    this.paintScope(landscapePaint, () => this.drawClinicGroundDetails());
+  private paintGroundDetails(compare = false): RoomPaintDamage {
+    const before = compare ? this.paintKeys.get(landscapePaint) : undefined;
+    let damage: RoomPaintDamage;
+    this.paintScope(landscapePaint, () => {
+      this.drawClinicGroundDetails();
+      if (!compare) return;
+      const after = this.activePaintKeys!;
+      const changed = (key: string, types: number) => {
+        if (!types || damage === null) return;
+        const object = (types & PaintObject.LandscapeImage) ? this.landscapingBitmapImages.get(key) : this.fixtureGraphics.get(key);
+        if (object) damage = combineRoomPaintDamage(damage, roomBackdropBounds(object));
+      };
+      for (const [key, types] of before ?? []) changed(key, types & ~(after.get(key) ?? 0));
+      for (const [key, types] of after) changed(key, types & ~(before?.get(key) ?? 0));
+    });
+    return damage;
   }
 
   private paintBuildGrid(): void {
@@ -2129,13 +2230,14 @@ export class FacilityScene extends Phaser.Scene {
     this.fixtureStableOrder = prior;
   }
 
-  private refreshRoomPaint(previous: FacilityWorldSignatures, next: FacilityWorldSignatures): void {
+  private refreshRoomPaint(previous: FacilityWorldSignatures, next: FacilityWorldSignatures): RoomPaintDamage {
     const wear = previous.rooms.wear !== next.rooms.wear;
     const tiers = previous.rooms.tiers !== next.rooms.tiers;
     const endoscopy = previous.endoscopy.key !== next.endoscopy.key;
     const imaging = previous.imaging.key !== next.imaging.key;
     const cooler = previous.emptyCooler !== next.emptyCooler;
     if (!wear && !tiers && !endoscopy && !imaging && !cooler) return;
+    let damage: RoomPaintDamage;
     const priorOrder = this.fixtureStableOrder;
     for (const [index, room] of next.rooms.rows.entries()) {
       const previousRoom = previous.rooms.rows[index]!;
@@ -2158,13 +2260,15 @@ export class FacilityScene extends Phaser.Scene {
       }
       const commands = span.graphics.commandBuffer, appendedAt = commands.length;
       this.paintRoom(span, room);
-      this.finishRoomPatch(span, span.start, span.length, appendedAt);
+      damage = combineRoomPaintDamage(damage, this.finishRoomPatch(span, span.start, span.length, appendedAt));
     }
     this.fixtureStableOrder = priorOrder;
     this.trimMobileAtlases();
+    return damage;
   }
 
-  private refreshRoomSelection(previous: string | null, next: string | null): void {
+  private refreshRoomSelection(previous: string | null, next: string | null): RoomPaintDamage {
+    let damage: RoomPaintDamage;
     for (const id of [previous, next]) {
       if (id === null) continue;
       const span = this.roomPaintSpans.get(id);
@@ -2173,14 +2277,23 @@ export class FacilityScene extends Phaser.Scene {
       const { graphics, selectionLength } = span, appendedAt = graphics.commandBuffer.length;
       if (id === next) this.drawRoomSelection(graphics, room);
       span.selectionLength = graphics.commandBuffer.length - appendedAt;
-      this.finishRoomPatch(span, span.start + span.length - selectionLength, selectionLength, appendedAt);
+      damage = combineRoomPaintDamage(damage,
+        this.finishRoomPatch(span, span.start + span.length - selectionLength, selectionLength, appendedAt));
     }
+    return damage;
   }
 
-  private finishRoomPatch(span: RoomPaintSpan, start: number, length: number, appendedAt: number): void {
-    const shift = replaceCommandSpan(span.graphics.commandBuffer, start, length, appendedAt);
+  private finishRoomPatch(span: RoomPaintSpan, start: number, length: number, appendedAt: number): RoomPaintDamage {
+    const commands = span.graphics.commandBuffer;
+    const damage = this.roomBandRaster?.hasBacking
+      ? changedRoomPaintBounds(commands, start, length, commands, appendedAt, commands.length - appendedAt) : undefined;
+    const shift = replaceCommandSpan(commands, start, length, appendedAt);
     shiftFollowingSpans(span, shift);
+    if (this.roomBandRaster && span.length) {
+      span.bounds = measureGraphicsBounds(commands, span.start, span.start + span.length);
+    }
     retainGraphicsViewportBounds(span.graphics);
+    return damage;
   }
 
   /** World-anchored turf; build cells never influence these stipples. */
@@ -2212,21 +2325,37 @@ export class FacilityScene extends Phaser.Scene {
 
   /** A restrained contact shadow grounds rooms without adding any collision. */
   private drawBuildingGroundShadows(graphics: Phaser.GameObjects.Graphics): void {
-    const offset = Math.max(2, Math.floor(this.worldLayout.tileSize * 0.09));
     for (const room of this.bridge.viewModel.rooms) {
-      const rectangle = this.toPixels({
-        tileX: room.tileX,
-        tileY: room.tileY,
-        ...orientedSize(room),
-      });
+      const { x, y, width, height } = this.groundShadowRect(room);
       graphics.fillStyle(PIXEL_PALETTE_NUMBER.shadow, 0.2);
-      graphics.fillRect(
-        rectangle.x + offset,
-        rectangle.y + offset,
-        rectangle.width,
-        rectangle.height,
-      );
+      graphics.fillRect(x, y, width, height);
     }
+  }
+
+  private groundShadowRect(room: FacilityRoomView): PixelRectangle {
+    const offset = Math.max(2, Math.floor(this.worldLayout.tileSize * 0.09));
+    const rect = this.toPixels({ tileX: room.tileX, tileY: room.tileY, ...orientedSize(room) });
+    rect.x += offset;
+    rect.y += offset;
+    return rect;
+  }
+
+  private groundShadowDamage(before: readonly FacilityRoomView[], after: readonly FacilityRoomView[]): RoomPaintDamage {
+    const remaining = new Map(before.map(room => [room.instanceId, room]));
+    let damage: RoomPaintDamage;
+    const add = ({ x, y, width, height }: PixelRectangle) => {
+      damage = combineRoomPaintDamage(damage, { left: x, top: y, right: x + width, bottom: y + height });
+    };
+    for (const room of after) {
+      const prior = remaining.get(room.instanceId);
+      remaining.delete(room.instanceId);
+      if (prior && prior.tileX === room.tileX && prior.tileY === room.tileY && prior.width === room.width &&
+        prior.height === room.height && prior.orientation === room.orientation) continue;
+      if (prior) add(this.groundShadowRect(prior));
+      add(this.groundShadowRect(room));
+    }
+    for (const room of remaining.values()) add(this.groundShadowRect(room));
+    return damage;
   }
 
   private getSortableGraphics(
@@ -2274,8 +2403,14 @@ export class FacilityScene extends Phaser.Scene {
     }
     this.clearPaintScope(owner, keys);
     if (keys.size) this.paintKeys.set(owner, keys);
+    const backdrop = (owner === terrainPaint || owner === landscapePaint) ? this.roomBandRaster?.backdrop : undefined;
     for (const [key, types] of keys) {
-      if (types & PaintObject.Fixture) retainGraphicsViewportBounds(this.fixtureGraphics.get(key)!);
+      if (types & PaintObject.Fixture) {
+        const graphics = this.fixtureGraphics.get(key)!;
+        retainGraphicsViewportBounds(graphics);
+        backdrop?.add(graphics);
+      }
+      if (types & PaintObject.LandscapeImage) backdrop?.add(this.landscapingBitmapImages.get(key)!);
       if (types & PaintObject.RoomFixture) retainGraphicsViewportBounds(this.roomFixtureGraphics.get(key)!);
       if (types & PaintObject.WallDecor) retainGraphicsViewportBounds(this.wallDecorGraphics.get(key)!);
     }
