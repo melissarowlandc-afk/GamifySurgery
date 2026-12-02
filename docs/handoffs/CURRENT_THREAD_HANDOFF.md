@@ -1,3 +1,54 @@
+> MANAGER: RELEASE 56 LIVE (2026-12-02). GS-release 9b8e66fd (perf lane 1: hiring options, staff roles, Feed and Needs You reused when inputs are unchanged; frozen playerViewTickWork tests). Pages run 46933983526 success, all CI jobs green. Live bundle index-6lNp1M2Z. Rollback ee05c5e8. M-2026-12-02-04/05. Owner-copy Chrome: worker per tick 107/180 -> 87/123 ms median/p95, heap 582 -> 464 MB, 60 fps.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 56 + restored unreleased morale M1/M2 (213/213 r56-port hashes; morale staffPanelView.ts b6b23913 differs from release by the resignation key, expected; stash@{0} kept). QA server 5184 restarted.
+> IN PROGRESS: perf lane 2 (staff.ts standing-location check): blind tests FROZEN (M-2026-12-02-06; 22,356 -> 0 outside-footprint builds); staff-bounds-fix coder running (only code writer); pins refresh at port.
+> NEXT perf lanes (blind tests first, M-2026-12-02-01): staff bounds precheck -> narrowed evidence capture -> compact journal patches -> scheduled-arrival capacity -> guidance signatures (incl. 5 cold domain guidance capacity reads) -> recovery/replies/clean-prep. Then G-52-01, B-022, B-019, F-PRICES, morale M3-M6 (incl. M2 exit-index), B-024/B-025, F-ORS, F-ROOMCOPY, concept application milestone.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 55 LIVE (2026-12-01). GS-release ee05c5e8 (50% zoom fps: room-band raster, owner-copy Chrome 32 -> 60 fps; frozen zoom50 Canvas/Pan acceptance tests; G-45-01 phone room-drag test helper). Pages run 46795723580 success; hosted player 6,300 tests (R54 + 26). Live bundle index-DOcxnMSd. Rollback 9216eda4. Decision M-2026-12-01-16.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 55 + restored unreleased morale M1/M2 (210/210 r55-port hashes; stash@{0} kept). QA server 5184 restarted.
+> IN PROGRESS: tick-view-fix coder (only code writer; hiring/feed view reuse; frozen tests M-2026-12-02-02). tick-save-diag ACCEPTED (M-2026-12-01-17). tick-view-tests frozen (resumed after the 2026-12-02 reboot, session 01a234be-960f). tick-reducer-diag ACCEPTED (M-2026-12-02-01): perf queue after hiring/feed = staff bounds precheck, narrowed evidence capture, compact journal patches (manager-ruled, not a format change), scheduled-arrival capacity, guidance signatures. Morale lane: M2 exit-index rebuild per worker command. Manager baseline long-play-tick-base-z100.json: 1x 60 fps, worker wall ~105 ms / compute ~60 ms per tick, heap 520-680 MB churn, first-Play 901 ms frame gap.
+> NEXT: tick/saving blind tests + fix, G-52-01, B-022, B-019, F-PRICES, morale M3-M6, B-024/B-025, F-ORS, F-ROOMCOPY, concept application milestone.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 54 LIVE (2026-12-01). GS-release 9216eda4 (B-026: desktop workspace always fills between header and footer in play, Management and Build; frozen blind spec tests/e2e/workspace-fill.spec.ts, now in the standing gate list). Pages run 46744757424 success; hosted player 6,274 tests (R53 + 11). Live bundle index-Cq9ThspJ. Rollback e2722da0. Decision M-2026-12-01-09.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 54 + restored unreleased morale M1/M2 (210/210 r54-port hashes; stash@{0} kept). QA server 5184 restarted.
+> IN PROGRESS: zoom50-tests blind writer (50% zoom fps, room-band raster; prompt .local-dev/manager/prompts/zoom50-tests.txt) - only code writer.
+> NEXT: zoom50 fix, tick/saving lane, G-52-01, B-022, B-019, F-PRICES, morale M3-M6, B-024/B-025, F-ORS, F-ROOMCOPY, concept application milestone.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 53 LIVE (2026-12-01). GS-release e2722da0 (B-021 part 3: desktop zoom, Build Mode and Management stalls + 4 frozen blind tests + r53 pins: binding 5af11fd5, seal 307). Pages run 46709790523 success; hosted player 6,263 tests (R52 + 22). Live bundle index-Wotr--ku. Rollback 8b46dd2c. Decision M-2026-12-01-05.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 53 + restored unreleased morale M1/M2 (218/218 r53-port hashes; stash@{0} kept). The working-tree desktopBuildStallAcceptance.test.tsx is the morale variant 66400786 (expected); the committed release variant is 2760e1f5. QA server 5184 restarted.
+> IN PROGRESS: B-026 gray space - blind spec tests/e2e/workspace-fill.spec.ts frozen in draft; manager base run reproduces (+119/+136 px); revision r2 (footer gutter) with worker 01a232c5 (M-2026-12-01-06); then the fix.
+> NEXT: room-band raster tests + fix (50% zoom, diagnosis zoom50-fps-diag-out.md), tick/saving lane, G-52-01, B-022, B-019, F-PRICES, morale M3-M6, B-024/B-025, F-ORS, F-ROOMCOPY, concept application milestone.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 52 LIVE (2026-11-22). GS-release 8b46dd2c (F-BUILDPAN: Build Mode drag-to-pan from rooms/hallways; click still selects; phone return-swipe no longer selects) + frozen blind tests buildModePan.test.ts and tests/e2e/build-mode-pan.spec.ts (now in the standing gate e2e list). Pages run 44987194943 success; hosted player 6,241 tests (R51 + 16). Live bundle index-eXpgZjF3. Rollback edf0870f. Decision M-2026-11-22-03.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 52 + restored unreleased morale M1/M2 (205/205 r52-port hashes; stash@{0} kept). QA server 5184 restarted.
+> OPEN: G-52-01 management-mode phone e2e fails on the morale tree only (morale lane, before M1/M2 ships).
+> OWNER CONCEPTS: rulings D-2026-11-22-01..08 (rows 33, 34, 35, 39, 40, 42, 43, 44). Row 45 (sheet7-breast-score-boundary) asked, awaiting A/B; then row 29 etc. per DECISION_QUEUE.md; then the application milestone with the owner's second-order rulings.
+> NEXT: owner re-check of lag (r51) and drag-to-pan (r52) on live site; perf-b021c zoom/build, 50% zoom fps (28 vs 59), tick/saving lane, G-52-01, B-022, B-017, B-019, F-PRICES/F-ROOMCOPY, morale M3-M6, B-024/B-025, F-ORS.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 51 LIVE (2026-11-22). GS-release edf0870f (B-023 part 2: busy-clinic diagnostic route/calendar rebuild fix + frozen blind test + r51 pins). Pages run 44968985538 success (~22 min; hosted coverage 14,811 = R50 + 7). Live bundle index-CIWrjZCQ. Rollback 4e4a090b. Decision M-2026-11-21-10.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 51 + restored unreleased morale M1/M2 (205/205 r51-port hashes; stash@{0} kept). The frozen b023b test in the working tree is the shared-tree (morale) variant 8616528 - expected; the committed release variant is 94678bc5.
+> NEXT: owner re-check of lag on live site; F-BUILDPAN blind tests (prompt ready: .local-dev/manager/prompts/buildpan-tests.txt); then perf-b021c zoom/build, 50% zoom fps, tick/saving lane, B-022, B-017, B-019, F-PRICES/F-ROOMCOPY, morale M3-M6, B-024/B-025, F-ORS. Owner concepts: row 33 decision pending.
+> MAIN-TREE DOCS uncommitted since backup 18cf61a8: owner to say "push to GitHub".
+
+> MANAGER: RELEASE 50 LIVE (2026-11-21). GS-release 674a502c (B-023 part 1: procedureContext kept on the production runtime case index + frozen test) + 4e4a090b (G-46-01: Pages tests as a seven-job matrix, deploy needs all). First Pages run 44948202367 cancelled at the 75-min limit; run 44955217938 success in ~23 min (coverage sums 14,804 tests = R49 + 3). Live bundle index-De37sVnC, runtime-clinical-index-DBtMXIp1. Decisions M-2026-11-21-03..06.
+> GATE50 note: player step aborted once on a Node 24.19 worker-teardown crash (zlib "close before init"); full rerun on the same frozen tree 510/6218 green. Watch item.
+> OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
+> GS-release WORKING TREE: release 50 + restored unreleased morale M1/M2 (203/203 r50-port hashes; stash@{0} kept) + B-023 part 2 frozen blind tests (M-2026-11-21-05: b023bDiagnosticTickWork.test.ts, tests/fixtures/b023bDiagnosticClinic.ts, observer seam in facilityNavigation.ts/spatial.ts) + b023b-fix coder in progress (only code writer).
+> OWNER CONCEPTS: rows 30-45 drafted (owner-concepts-delta-7). Owner rulings D-2026-11-21-04 (row 9 A), -05 (row 25 A), -06 (row 36 A: stool DNA + FIT key). Next question: row 33 (sheet7-bone-histology), then rows 34, 35, 39, 40, 42, 43, 44, 45, then row 29 etc. per DECISION_QUEUE.md.
+> NEXT: accept b023b-fix -> release 51; then F-BUILDPAN, perf-b021c zoom/build, 50% zoom fps, tick/saving lane, B-022, B-017, B-019, F-PRICES/F-ROOMCOPY, morale M3-M6, B-024/B-025, F-ORS.
+
+> MANAGER: GITHUB BACKUP (2026-11-21, owner "push to GitHub"): scoped records checkpoint 18cf61a8 pushed to origin/beta (8 paths: AGENTS.md, this handoff, docs/process/management-method.md, docs/qa/DECISIONS.md, docs/qa/REQUEST_TRACKER.md, tools/manager/dispatch{.sh,-footer.txt,-search.sh}); remote verified. The rest of the main development tree (~3,280 paths since 7311839b, 2026-11-12) is NOT in this backup; GS-release main/release branch hold the released game (d36102e0).
+
 > MANAGER: RELEASES 48 + 49 LIVE (2026-11-20). GS-release d36102e0 on main and release/beta1-20261016; Pages run 44861581553 success (tests 72.3 of 75 min; new "Wait for the Pages artifact to be listed" step passed); live bundle index-8zEsV_8D, scene chunk contains the G-49-01 fix. Rollback = b2e5525b (r48) / 9384bdee (r47).
 > R49 = B-021 part 2 desktop Canvas performance (M-2026-11-20-17) + G-49-01 phone fit repaint (M-2026-11-20-21) + deploy-pages wait step + r49 bookkeeping (binding c0a4e39c, seal 306). Gate49b green except G-44-01 (identical to gate48). Decisions M-2026-11-20-13..22.
 > OPENING PATHWAYS UNCHANGED: local START_GAME.cmd -> http://127.0.0.1:4173; remote https://melissarowlandc-afk.github.io/GamifySurgery/. No save-format change.
