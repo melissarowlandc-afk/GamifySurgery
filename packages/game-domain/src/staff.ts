@@ -420,9 +420,16 @@ export function advanceEmployeeMovement(
     const readingStation = getRadiologistReadingStation(state, employee, context);
     const standsInBuiltRoom = Boolean(readingStation && samePoint(employee.location, readingStation.location)) || state.rooms.some((room) => {
       const roomDefinition = getRoomDefinition(room.roomDefinitionId, context);
-      return Boolean(roomDefinition && getRoomNavigableTiles(room, roomDefinition, state.doors).some(
+      if (!roomDefinition) return false;
+      const { x, y } = employee.location;
+      const { width, height } = getRotatedFootprint(roomDefinition, room.orientation);
+      // Door thresholds can reopen occupied tiles within the rotated footprint.
+      if (x < room.x || x >= room.x + width || y < room.y || y >= room.y + height) {
+        return false;
+      }
+      return getRoomNavigableTiles(room, roomDefinition, state.doors).some(
         (point) => samePoint(point, employee.location),
-      ));
+      );
     });
     const standsInAssignedImagingRoom = employee.staffRoleDefinitionId !== "staff.imaging_technician" ||
       !employee.homeRoomInstanceId || (() => {
