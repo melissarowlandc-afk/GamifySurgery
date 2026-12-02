@@ -1,6 +1,8 @@
-import { isImmutableEvidenceJson, type GameState } from "@gamify-surgery/game-domain";
+import { getFacilityProgressionStatus, isImmutableEvidenceJson, withSettledStateQueries, type GameState } from "@gamify-surgery/game-domain";
 import type { PrototypePlayerView } from "../viewModels";
+import { clinicFeedClockHasChanged, projectClinicAlerts } from "../alertsEventsViewModel";
 import { createPatientAvailabilityGuidance } from "../patientAvailabilityViewModel";
+import { withPlayerViewSections, type PlayerViewSections } from "../playerViewSectionScope";
 import { createOperationalPlayerView, type OperationalViewArguments } from "./operationalViewProjection";
 
 // Ordered, data-only comparison. Non-plain values/accessors take the normal
@@ -28,19 +30,46 @@ function sameInput(a: unknown, b: unknown, seen = new WeakMap<object, object>())
  */
 export class OperationalViewReuse {
   private previous?: { state: GameState; args: OperationalViewArguments; view: PrototypePlayerView };
+  private readonly sections: PlayerViewSections = { staff: {}, alerts: {} };
 
   project(state: GameState, args: OperationalViewArguments, asOfRealMs: number): PrototypePlayerView {
     const old = this.previous;
     const reuse = old && state === old.state && Object.isFrozen(state) && isImmutableEvidenceJson(state) && args.length === old.args.length &&
       args.every((value, index) => index === 6 || sameInput(value, old.args[index]));
-    const view = reuse ? { ...old.view,
-      facility: { ...old.view.facility, camera: args[6] === undefined ? { zoom: 1, panX: 0, panY: 0 } : args[6] },
-      patientAvailabilityGuidance: createPatientAvailabilityGuidance(state, asOfRealMs),
-    } : createOperationalPlayerView(state, args, asOfRealMs);
+    let view: PrototypePlayerView;
+    try {
+      view = reuse ? {
+        ...old.view,
+        ...(clinicFeedClockHasChanged(this.sections.alerts) ? withSettledStateQueries(state, () =>
+          projectClinicAlerts(state, getFacilityProgressionStatus(state), this.sections.alerts, this.sections.facility)) : {}),
+        facility: { ...old.view.facility, camera: args[6] === undefined ? { zoom: 1, panX: 0, panY: 0 } : args[6] },
+        patientAvailabilityGuidance: createPatientAvailabilityGuidance(state, asOfRealMs),
+      } : withPlayerViewSections(state, this.sections, () => createOperationalPlayerView(state, args, asOfRealMs));
+    } catch (error) {
+      // A failed projection may have filled one section before a later read
+      // threw. Discard that partial generation.
+      this.sections.staff = {};
+      this.sections.alerts = {};
+      this.sections.facility = undefined;
+      throw error;
+    }
     // Copy the small argument tuple: callers may reuse/mutate their camera or
     // flag array after sending a request. Exotic generic inputs simply opt out.
     try { this.previous = { state, args: structuredClone(args), view }; }
     catch { this.previous = undefined; }
     return view;
+  }
+
+  retainedViewSectionEntriesForTest(): Readonly<Record<string, number>> {
+    const { staff, alerts } = this.sections;
+    return {
+      facilityInputs: Number(this.sections.facility !== undefined),
+      staffCapacity: Number(staff.capacity !== undefined),
+      staffTrainingInputs: Number(staff.training !== undefined),
+      staffOptions: Number(staff.staffOptions !== undefined),
+      staffRoles: Number(staff.staffRoles !== undefined),
+      messages: Number(alerts.messages !== undefined),
+      needsYou: Number(alerts.needsYou !== undefined),
+    };
   }
 }

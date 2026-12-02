@@ -15,7 +15,6 @@ import { giftContactAtLocation } from "@gamify-surgery/game-domain";
 import { describeRetailTrip } from "./characterActivityPresentation";
 import { getExecutiveDeskLocation, quoteExecutiveStock } from "@gamify-surgery/game-domain";
 import { getEmployeeEffectiveMorale } from "@gamify-surgery/game-domain";
-import { missingHireRoomMessage } from "../ui/roomAccessFeedback";
 import {
   getProcedureStaffSupportId,
   pediatricSupportLocation,
@@ -40,7 +39,6 @@ import {
   APP_APPOINTMENT_INCOME_LINE_IDS,
   getAppAppointmentHomes,
   pendingAppClinicService,
-  staffStillEligibleEntries,
   getOperationalGlp1AutomationCapacity,
   getEncounterSettlement,
   getEncounterPatientLocation,
@@ -66,7 +64,6 @@ import {
   getPeriopNurseAttentionQueue,
   periopNurseAttentionStatus,
   getGlp1NursePractitionerStation,
-  getRoomStaffCapacity,
   getRemoteWorkQueueAvailability,
   getLevelThreeSupportStatus,
   getServiceIncomeTotalsCents,
@@ -91,7 +88,10 @@ import { pediatricActorSupport } from "./pediatricFamilyPresentation";
 import { procedureChartDetails } from "./procedureContextPresentation";
 import { isTouchupImagingDimRoom } from "../facility/roomTouchups";
 import type { FacilityBuildDoorSlotView, FacilityViewModel } from "../facility";
-import { createClinicFeedView, createNeedsYouView } from "./alertsEventsViewModel";
+import { projectClinicAlerts } from "./alertsEventsViewModel";
+import { readClinicFeedFacility } from "./clinicFeedInputs";
+import { playerViewSections } from "./playerViewSectionScope";
+import { projectStaffPanel } from "./staffPanelView";
 import {
   normalizeFrozenClinicalText,
   splitClinicalDecisionStem,
@@ -105,7 +105,6 @@ import {
   roomBuildSortKey,
 } from "./buildModePresentation";
 import { createPatientAvailabilityGuidance } from "./patientAvailabilityViewModel";
-import { createEmployeeTrainingView } from "./employeeTrainingViewModels";
 import { formatFacilityDuration } from "./facilityDuration";
 import {
   diagnosticChoiceTimingPresentation,
@@ -113,9 +112,6 @@ import {
 } from "./diagnosticTimingPresentation";
 import {
   createManagementFinanceView,
-  executiveHiringFundingLabel,
-  createRoleTrainingSummary,
-  createRoleAverageAfterTrainingLabel,
   createServiceSetupState,
   createStaffTrainingOverview,
   facilityTimeLabel,
@@ -1513,10 +1509,6 @@ function derivePrototypePlayerView(
     }));
   const facilityBalance =
     PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.facility;
-  const usedStaffStills = new Set([...state.employees, ...(state.departingEmployees ?? [])].map(employee => employee.appearance.stillId));
-  const appArtAvailable = staffStillEligibleEntries("staff.app").some(entry => !usedStaffStills.has(entry.stillId));
-  const executiveArtAvailable = staffStillEligibleEntries("staff.executive").some(entry => !usedStaffStills.has(entry.stillId));
-  const imagingCapacityRooms = state.facilityLevel >= 4 ? "Ultrasound, X-ray, CT or MRI" : "Ultrasound, X-ray, or CT";
   const initialRoomInstanceIds = new Set(
     facilityBalance.initialRooms.map((room) => room.id),
   );
@@ -1883,6 +1875,11 @@ function derivePrototypePlayerView(
     ),
   ];
 
+  const sections = playerViewSections(state);
+  const facilityInputs = sections ? readClinicFeedFacility(state, sections.facility) : undefined;
+  if (sections) sections.facility = facilityInputs;
+  const staff = projectStaffPanel(state, placedRoomDefinitionIds, hasGlp1StaffingSlot, glp1ConsultPayment, sections?.staff, facilityInputs);
+  const alerts = projectClinicAlerts(state, progressionStatus, sections?.alerts, facilityInputs);
   return {
     employeeDiscussionRows: employeeDiscussionRows(state),
     employeeDiscussion: employeeDiscussionView(state, questionReviewFlags, casualMode),
@@ -2668,173 +2665,9 @@ function derivePrototypePlayerView(
         (left, right) =>
           roomBuildSortKey(left.id) - roomBuildSortKey(right.id),
       ),
-    staffOptions: facilityBalance.staffRoleDefinitions
-      .filter(
-        (role) => role.unlockFacilityLevel <= state.facilityLevel,
-      )
-      .map((role) => {
-        const hiredCount = state.employees.filter(
-          (employee) => employee.staffRoleDefinitionId === role.id,
-        ).length;
-        const hired = hiredCount > 0;
-        const roomCapacity = getRoomStaffCapacity(state, role.id);
-        const atMaximum = hiredCount >= roomCapacity.capacity;
-        const requirementsMet = role.requiredRoomDefinitionIds.every(
-          (requiredId) => placedRoomDefinitionIds.has(requiredId),
-        ) && (role.requiredAnyRoomDefinitionIds.length === 0 ||
-          role.requiredAnyRoomDefinitionIds.some((requiredId) =>
-            placedRoomDefinitionIds.has(requiredId),
-          ));
-        const affordable = state.cash >= role.hiringCost;
-        const lacksGlp1StaffingSlot =
-          role.id === "staff.glp1_np" && !hasGlp1StaffingSlot;
-        const lacksAppArt = role.id === "staff.app" && !appArtAvailable;
-        const lacksExecutiveArt = role.id === "staff.executive" && !executiveArtAvailable;
-        const blockedReason = lacksExecutiveArt ? "All approved Executive looks are in use, including departing staff." : lacksAppArt ? "All approved APP looks are in use; additional APP art is needed."
-          : roomCapacity.capacity === 0
-          ? role.id === "staff.radiologist"
-            ? "Build a Reading Room to add four radiologist positions."
-          : role.id === "staff.imaging_technician"
-            ? `Build an ${imagingCapacityRooms} Room to add imaging technician capacity.`
-            : missingHireRoomMessage(state, role.id) ?? "Build a compatible room to add hiring capacity."
-          : atMaximum
-            ? `Maximum ${roomCapacity.capacity} hired for the rooms you have built.`
-          : !requirementsMet
-            ? `Requires ${role.requiredRoomDefinitionIds
-                .filter(
-                  (requiredId) =>
-                    !placedRoomDefinitionIds.has(requiredId),
-                )
-                .map(
-                  (requiredId) =>
-                    getRoomDefinition(requiredId)?.displayName ??
-                    requiredId,
-                )
-                .join(", ")}${role.requiredAnyRoomDefinitionIds.length > 0 ? `${role.requiredRoomDefinitionIds.length > 0 ? " and " : ""}one of: ${role.requiredAnyRoomDefinitionIds.map((id) => getRoomDefinition(id)?.displayName ?? id).join(", ")}` : ""}.`
-            : lacksGlp1StaffingSlot
-              ? "Requires an available slot in a reachable GLP-1 Telehealth Suite (maximum 2 NPs per suite)."
-            : !affordable
-              ? `Need $${(
-                  role.hiringCost - state.cash
-                ).toLocaleString()} more.`
-              : undefined;
-        return {
-          id: role.id,
-          displayName: `${role.displayName} ${hiredCount}/${roomCapacity.capacity}`,
-          costLabel: `$${role.hiringCost.toLocaleString()} hire`,
-          salaryLabel: `$${role.salaryPerExpenseInterval.toLocaleString()} salary / hr`,
-          hired,
-          enabled:
-            !atMaximum &&
-            requirementsMet &&
-            !lacksGlp1StaffingSlot &&
-            !lacksAppArt && !lacksExecutiveArt &&
-            affordable,
-          blockedReason,
-        };
-      }),
-    staffRoles: facilityBalance.staffRoleDefinitions
-      .filter((role) => role.unlockFacilityLevel <= state.facilityLevel)
-      .map((role) => {
-        const employees = state.employees.filter(
-          (employee) => employee.staffRoleDefinitionId === role.id,
-        );
-        const requirementsMet = role.requiredRoomDefinitionIds.every(
-          (requiredId) => placedRoomDefinitionIds.has(requiredId),
-        ) && (role.requiredAnyRoomDefinitionIds.length === 0 ||
-          role.requiredAnyRoomDefinitionIds.some((requiredId) =>
-            placedRoomDefinitionIds.has(requiredId),
-          ));
-        const affordable = state.cash >= role.hiringCost;
-        const roomCapacity = getRoomStaffCapacity(state, role.id);
-        const atMaximum = employees.length >= roomCapacity.capacity;
-        const lacksGlp1StaffingSlot =
-          role.id === "staff.glp1_np" && !hasGlp1StaffingSlot;
-        const lacksAppArt = role.id === "staff.app" && !appArtAvailable;
-        const lacksExecutiveArt = role.id === "staff.executive" && !executiveArtAvailable;
-        const blockedReason = lacksExecutiveArt ? "All approved Executive looks are in use, including departing staff." : lacksAppArt ? "All approved APP looks are in use; additional APP art is needed."
-          : roomCapacity.capacity === 0
-          ? role.id === "staff.radiologist"
-            ? "Build a Reading Room to add four radiologist positions."
-          : role.id === "staff.imaging_technician"
-            ? `Build an ${imagingCapacityRooms} Room to add imaging technician capacity.`
-            : missingHireRoomMessage(state, role.id) ?? "Build a compatible room to add hiring capacity."
-          : atMaximum
-            ? `Maximum ${roomCapacity.capacity} hired for the rooms you have built.`
-          : !requirementsMet
-            ? `Requires ${role.requiredRoomDefinitionIds
-                .filter(
-                  (requiredId) =>
-                    !placedRoomDefinitionIds.has(requiredId),
-                )
-                .map(
-                  (requiredId) =>
-                    getRoomDefinition(requiredId)?.displayName ??
-                    requiredId,
-                )
-                .join(", ")}${role.requiredAnyRoomDefinitionIds.length > 0 ? `${role.requiredRoomDefinitionIds.length > 0 ? " and " : ""}one of: ${role.requiredAnyRoomDefinitionIds.map((id) => getRoomDefinition(id)?.displayName ?? id).join(", ")}` : ""}.`
-            : lacksGlp1StaffingSlot
-              ? "Requires an available slot in a reachable GLP-1 Telehealth Suite (maximum 2 NPs per suite)."
-            : !affordable
-              ? `Need $${(
-                  role.hiringCost - state.cash
-                ).toLocaleString()} more.`
-              : undefined;
-        return {
-          id: role.id,
-          displayName: role.displayName,
-          currentCount: employees.length,
-          maximumCount: roomCapacity.capacity,
-          hiringCostLabel: `$${role.hiringCost.toLocaleString()}`,
-          ...(role.id === "staff.executive" ? { defaultSalaryLabel: `$${role.salaryPerExpenseInterval}/hr default` } : {}),
-          employees: employees.map((employee) => ({
-            ...(role.id === "staff.executive" ? { executiveManagement: createExecutiveManagementView(state, employee) } : {}),
-            id: employee.id,
-            displayName: employee.displayName,
-            roleDisplayName: role.displayName,
-            activityLabel: describeFacilityCharacter(state, { kind: "staff", id: employee.id })?.activity,
-            salaryLabel: `$${employee.salaryPerExpenseInterval.toLocaleString()}/hr`,
-            moraleLabel: `${getEmployeeEffectiveMorale(state, employee)}%`,
-            moralePercent: getEmployeeEffectiveMorale(state, employee),
-            avatar: employee.appearance,
-            training: createEmployeeTrainingView(state, employee.id),
-            salaryPerHour: employee.salaryPerExpenseInterval,
-            trainingTeamAverageAfterLabel: createRoleAverageAfterTrainingLabel(state, role.id, employees, employee.id),
-            canDecreaseSalary:
-              employee.salaryPerExpenseInterval >
-              role.minimumSalaryPerExpenseInterval,
-            canIncreaseSalary:
-              employee.salaryPerExpenseInterval <
-              role.maximumSalaryPerExpenseInterval,
-          })),
-          staffingGuidance: role.id === "staff.executive"
-            ? `One Executive per facility, automatically assigned to its Executive Office desk. $600 hire; $45/hr default ($35–$65, $2 steps). Four mild daily effects: morale, comfort, preparation and suppliers. ${executiveHiringFundingLabel(state)}`
-            : role.id === "staff.periop_nurse"
-            ? "Each Peri-op/Recovery Room has two peri-op nurse positions."
-            : role.id === "staff.radiologist"
-              ? "Each Reading Room has four radiologist positions. Each operational radiologist has a separate queue and reads one study at a time."
-            : role.id === "staff.glp1_np"
-              ? `Each GLP-1 Telehealth Suite has two NP positions. Each staffed NP earns $${glp1ConsultPayment.toLocaleString("en-US", { maximumFractionDigits: 2 })} per facility hour.`
-              : role.id === "staff.app"
-                 ? `One APP post per Examination, Minor-Procedure, Pediatric Examination or Wound/Ostomy Room. Each hire needs an unused approved APP look (${staffStillEligibleEntries("staff.app").length} total); room upgrades add no posts. Assign an APP to an exam or wound/ostomy home for scheduled visits. Children stay with a parent. APP visits earn money, no Clinical XP or FSRS practice.`
-              : role.id === "staff.imaging_technician"
-                ? `Each ${imagingCapacityRooms} Room adds one shared imaging technician position.`
-                : roomCapacity.builtRoomCount > 0
-                  ? `Each compatible room adds capacity; ${roomCapacity.capacity} position${roomCapacity.capacity === 1 ? "" : "s"} available.`
-                  : undefined,
-          canHire:
-            !atMaximum &&
-            requirementsMet &&
-            !lacksGlp1StaffingSlot &&
-            !lacksAppArt && !lacksExecutiveArt &&
-            affordable,
-          blockedReason,
-          trainingSummary: createRoleTrainingSummary(state, role.id, employees),
-        };
-      }),
+    ...staff,
     staffTraining: createStaffTrainingOverview(state),
-    messages: createClinicFeedView(state),
-    needsYou: createNeedsYouView(state),
+    ...alerts,
     selectedRoomBuild: null,
     development: {
       campaignIdLabel:

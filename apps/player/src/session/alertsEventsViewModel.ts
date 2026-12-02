@@ -1,10 +1,11 @@
-import { getRoomUpgradePerPurchaseLabel, getServiceIncomeLine } from "@gamify-surgery/balance-config";
+import { GUIDANCE_TIP_POLICY, getRoomUpgradePerPurchaseLabel, getServiceIncomeLine } from "@gamify-surgery/balance-config";
 import {
   PROTOTYPE_DOMAIN_CONTEXT,
   employeeDepartureRiskIsActive,
   getAvailableEmployeeHomeRoom,
   getDiagnosticOrderPlans,
   getEmergencyGlp1Status,
+  getFacilityProgressionStatus,
   guidanceTopicsForTip,
   getNextRoomUpgradeCost,
   getRoomDefinition,
@@ -21,6 +22,7 @@ import {
   evaluateGuidanceTipCandidates,
   guidanceOwnsCondition,
   guidanceDeliveryUnlocked,
+  staffStillEligibleEntries,
   type DiagnosticResourceRequirement,
   type GameState,
 } from "@gamify-surgery/game-domain";
@@ -30,6 +32,8 @@ import { facilityTimeLabel } from "./managementViewModels";
 import { LEVEL_FIVE_INSPECTION_UNLOCK_EVENT_ID, LEVEL_FIVE_INSPECTION_UNLOCK_TIP } from "@gamify-surgery/balance-config";
 import { canRecommendAdvertising, getClinicAlertActionProblem, hasInstalledTelehealthCoverage } from "./clinicAlertActions";
 import { ambientSpeaker, clinicFeedSpeaker, problemOnlyActionCopy, supersededConditionOccurrenceIds } from "./clinicFeedPresentation";
+import { readClinicBoardInputs, readClinicFeedFacility, readClinicFeedSources, type ClinicFeedFacility, type ClinicFeedSources } from "./clinicFeedInputs";
+import { sameViewValue } from "./viewSectionValues";
 export { hasInstalledTelehealthCoverage } from "./clinicAlertActions";
 
 export const clinicMoney = (amount: number) => `$${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -121,53 +125,69 @@ function physicallyPresent(state: GameState, point: { x: number; y: number } | n
   }));
 }
 
-export function createNeedsYouView(state: GameState): NeedsYouItemView[] {
-  const cards: NeedsYouItemView[] = [];
-  const patientCards = new Map<string, NeedsYouItemView>();
-  const patientRiskOrder = new Map<string, number>();
-  const patientIdleOrder = new Map<string, number>();
+type ResourceRemedy = NonNullable<ReturnType<typeof missingResourceRemedy>>;
+
+interface PatientNeed {
+  actorId: string;
+  kind: "patient" | "resource";
+  titleName: string;
+  walkingOut: boolean;
+  sortKey: number;
+  block?: { actorName: string; roomDefinitionId: string; remedy: ResourceRemedy; visitor: boolean };
+}
+
+interface PayrollNeed {
+  shortfall: number;
+  atRiskNames: string[];
+  onset: number;
+  postingTick: number;
+  minutesLeft: number;
+  action: ClinicAlertAction;
+  emergencyPayment: number;
+}
+
+interface NeedsYouInputs {
+  patients: PatientNeed[];
+  payroll: PayrollNeed | null;
+}
+
+/** Collect the actionable blockers before formatting, in display order. Moving
+ * actors and changing risk margins have no effect until a blocker or its order changes. */
+function readNeedsYouInputs(state: GameState, posting = state.employees.length ? projectedNextOperatingPostingCents(state, PROTOTYPE_DOMAIN_CONTEXT) : 0): NeedsYouInputs {
+  const patientCards = new Map<string, PatientNeed>();
+  const patientRisk = new Map<string, { difference: number; idleFrom: number }>();
   for (const encounter of Object.values(state.encounters)) {
     if (!patientDepartureRiskIsActive(state, encounter)) continue;
     patientCards.set(encounter.id, {
-      id: `need.patient.${encounter.id}`,
-      kind: "patient",
-      title: `${encounter.patientDisplayName} may walk out`,
-      why: "Their satisfaction is close to their departure threshold.",
+      actorId: encounter.id, kind: "patient", titleName: encounter.patientDisplayName, walkingOut: true,
       sortKey: encounter.departureRiskWarningAtTick ?? encounter.idleWaitingSinceTick ?? encounter.waiting.arrivedAtTick,
-      action: { kind: "open_chart", encounterId: encounter.id },
-      actionLabel: "Open chart",
-      targetType: "patient",
-      targetId: encounter.id,
-      pin: { kind: "patient", id: encounter.id },
     });
-    patientRiskOrder.set(encounter.id, encounter.patientSatisfaction - encounter.walkoutThreshold);
-    patientIdleOrder.set(encounter.id, encounter.idleWaitingSinceTick ?? encounter.waiting.arrivedAtTick);
+    patientRisk.set(encounter.id, { difference: encounter.patientSatisfaction - encounter.walkoutThreshold,
+      idleFrom: encounter.idleWaitingSinceTick ?? encounter.waiting.arrivedAtTick });
   }
-  const addHardBlock = (actorId: string, title: string, onset: number, requirement: DiagnosticResourceRequirement, visitor = false) => {
-    const remedy = missingResourceRemedy(state, requirement);
-    if (!remedy) return;
-    const existingRisk = patientCards.get(actorId);
-    const card: NeedsYouItemView = {
-      id: `need.patient.${actorId}`,
-      kind: existingRisk ? "patient" : "resource",
-      title: existingRisk?.title ?? `${title} is blocked`,
-      why: `${title} needs ${getRoomDefinition(requirement.roomDefinitionId)?.displayName ?? "a resource"} coverage or access.`,
-      sortKey: existingRisk?.sortKey ?? onset,
-      ...remedy,
-      pin: { kind: visitor ? "service_visitor" : "patient", id: actorId },
-    };
-    patientCards.set(actorId, card);
+  const addHardBlock = (actorId: string, actorName: string, onset: number, roomDefinitionId: string, remedy: ResourceRemedy, visitor = false) => {
+    const existing = patientCards.get(actorId);
+    patientCards.set(actorId, {
+      actorId, kind: existing ? "patient" : "resource",
+      titleName: existing?.titleName ?? actorName, walkingOut: existing?.walkingOut ?? false,
+      sortKey: existing?.sortKey ?? onset,
+      block: { actorName, roomDefinitionId, remedy, visitor },
+    });
   };
   for (const plan of getDiagnosticOrderPlans(state)) {
     const encounter = state.encounters[plan.encounterId];
     if (!encounter || encounter.resolutionReason !== null || plan.execution !== "supported" ||
       encounter.checkInStatus !== "checked_in" || !physicallyPresent(state, encounter.patientLocation) ||
       (encounter.patientMovement && encounter.patientMovement.kind !== "idle_within_room")) continue;
-    const phase = plan.phases.find((candidate) => candidate.mode === "local" && candidate.requirement &&
-      (candidate.status === "queued" || candidate.status === "pending") &&
-      candidate.dependsOn.every((id) => plan.phases.find((dependency) => dependency.id === id)?.status === "completed") &&
-      candidate.forecast.readyAtTick <= state.facilityTick && missingResourceRemedy(state, candidate.requirement));
-    if (phase?.requirement) addHardBlock(encounter.id, encounter.patientDisplayName, phase.forecast.readyAtTick, phase.requirement);
+    for (const phase of plan.phases) {
+      if (phase.mode !== "local" || !phase.requirement || phase.status !== "queued" && phase.status !== "pending" ||
+        phase.forecast.readyAtTick > state.facilityTick ||
+        !phase.dependsOn.every(id => plan.phases.find(dependency => dependency.id === id)?.status === "completed")) continue;
+      const remedy = missingResourceRemedy(state, phase.requirement);
+      if (!remedy) continue;
+      addHardBlock(encounter.id, encounter.patientDisplayName, phase.forecast.readyAtTick, phase.requirement.roomDefinitionId, remedy);
+      break;
+    }
   }
   for (const operation of state.serviceOperations) {
     if (!["waiting_for_resources", "waiting_for_next_phase"].includes(operation.status) ||
@@ -177,49 +197,203 @@ export function createNeedsYouView(state: GameState): NeedsYouItemView[] {
     const phases = operation.frozenOperationPhases ?? getServiceIncomeLine(operation.incomeLineId)?.operation?.phases ?? [];
     const phase = phases[operation.phaseIndex + (operation.status === "waiting_for_next_phase" ? 1 : 0)];
     if (!phase?.roomDefinitionId) continue;
-    addHardBlock(operation.actorId, operation.displayName,
-      operation.nextPhaseReadyAtFacilityTick ?? operation.createdAtFacilityTick,
-      { roomDefinitionId: phase.roomDefinitionId, staffRoleDefinitionIds: [...phase.staffRoleDefinitionIds],
-        providerRoleDefinitionIds: [...(phase.providerRoleDefinitionIds ?? [])], founderEligible: phase.founderEligible === true, stationKind: null },
-      operation.actorKind === "visitor");
+    const remedy = missingResourceRemedy(state, { roomDefinitionId: phase.roomDefinitionId,
+      staffRoleDefinitionIds: [...phase.staffRoleDefinitionIds], providerRoleDefinitionIds: [...(phase.providerRoleDefinitionIds ?? [])],
+      founderEligible: phase.founderEligible === true, stationKind: null });
+    if (remedy) addHardBlock(operation.actorId, operation.displayName,
+      operation.nextPhaseReadyAtFacilityTick ?? operation.createdAtFacilityTick, phase.roomDefinitionId, remedy, operation.actorKind === "visitor");
   }
-  cards.push(...patientCards.values());
-  if (state.employees.length > 0 && upcomingOperatingPostingIsUnderfunded(state, PROTOTYPE_DOMAIN_CONTEXT)) {
+  let payroll: PayrollNeed | null = null;
+  if (posting > 0 && state.cashCents < posting) {
     const emergency = getEmergencyGlp1Status(state);
     const action: ClinicAlertAction | null = emergency.eligible && !hasInstalledTelehealthCoverage(state)
       ? { kind: "emergency_consult" }
       : state.advertisingLevel > 0 ? { kind: "set_advertising", level: state.advertisingLevel - 1, fromLevel: state.advertisingLevel } : null;
     if (action) {
       const atRisk = state.employees.filter((employee) => employeeDepartureRiskIsActive(state, employee, PROTOTYPE_DOMAIN_CONTEXT));
-      const shortfall = (projectedNextOperatingPostingCents(state, PROTOTYPE_DOMAIN_CONTEXT) - state.cashCents) / 100;
+      const shortfall = (posting - state.cashCents) / 100;
       const interval = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.economy.postingIntervalMinutes;
       const onset = state.events.find((event) => event.type === "staff_departure_risk")?.facilityTick ?? Math.max(0, state.nextFinancialPostingTick - interval);
-      cards.push({
-        id: "need.finance.payroll", kind: "payroll", title: "Next payroll is underfunded",
-        why: `${clinicMoney(shortfall)} is missing.${atRisk.length ? ` ${atRisk.map((employee) => employee.displayName).join(", ")} could quit.` : " Staff morale is at risk."}`,
-        sortKey: onset,
-        timeLabel: facilityTimeLabel(state, onset),
-        action,
-        actionLabel: action.kind === "emergency_consult" ? `Emergency consult · +${clinicMoney(emergency.payment)}` : "Lower advertising one step",
-        targetType: "money",
-        deadline: { minutesLeft: Math.max(0, state.nextFinancialPostingTick - state.facilityTick), windowMinutes: interval, label: `Posting ${facilityTimeLabel(state, state.nextFinancialPostingTick)}` },
-      });
+      payroll = { shortfall, atRiskNames: atRisk.map(employee => employee.displayName), onset, action,
+        postingTick: state.nextFinancialPostingTick, minutesLeft: Math.max(0, state.nextFinancialPostingTick - state.facilityTick),
+        emergencyPayment: emergency.payment };
     }
   }
-  const rank = (card: NeedsYouItemView) => card.kind === "patient" ? 0 : card.kind === "payroll" ? 1 : 2;
-  const actorId = (card: NeedsYouItemView) => card.pin?.kind === "patient" ? card.pin.id : card.targetId ?? "";
-  return cards.sort((left, right) => rank(left) - rank(right) ||
+  const rank = (card: PatientNeed) => card.kind === "patient" ? 0 : 1;
+  const risk = (card: PatientNeed) => patientRisk.get(card.block?.visitor ? card.block.remedy.targetId ?? "" : card.actorId);
+  const patients = [...patientCards.values()].sort((left, right) => rank(left) - rank(right) ||
     (left.kind === "patient" && right.kind === "patient" ?
-      (patientRiskOrder.get(actorId(left)) ?? Infinity) - (patientRiskOrder.get(actorId(right)) ?? Infinity) ||
-      (patientIdleOrder.get(actorId(left)) ?? Infinity) - (patientIdleOrder.get(actorId(right)) ?? Infinity) : 0) ||
-    left.sortKey - right.sortKey || left.id.localeCompare(right.id))
-    .map((card) => ({ ...card, timeLabel: card.timeLabel ?? facilityTimeLabel(state, card.sortKey) }));
+      (risk(left)?.difference ?? Infinity) - (risk(right)?.difference ?? Infinity) ||
+      (risk(left)?.idleFrom ?? Infinity) - (risk(right)?.idleFrom ?? Infinity) : 0) ||
+    left.sortKey - right.sortKey || `need.patient.${left.actorId}`.localeCompare(`need.patient.${right.actorId}`));
+  return { patients, payroll };
+}
+
+export function createNeedsYouView(state: GameState, inputs?: NeedsYouInputs): NeedsYouItemView[] {
+  const { patients, payroll } = inputs ?? readNeedsYouInputs(state);
+  const cards: NeedsYouItemView[] = [];
+  for (const patient of patients) {
+    const { actorId, block } = patient;
+    cards.push({
+      id: `need.patient.${actorId}`, kind: patient.kind,
+      title: `${patient.titleName}${patient.walkingOut ? " may walk out" : " is blocked"}`,
+      why: block ? `${block.actorName} needs ${getRoomDefinition(block.roomDefinitionId)?.displayName ?? "a resource"} coverage or access.`
+        : "Their satisfaction is close to their departure threshold.",
+      sortKey: patient.sortKey,
+      ...(block ? block.remedy : { action: { kind: "open_chart" as const, encounterId: actorId }, actionLabel: "Open chart",
+        targetType: "patient" as const, targetId: actorId }),
+      pin: { kind: block?.visitor ? "service_visitor" : "patient", id: actorId },
+      timeLabel: facilityTimeLabel(state, patient.sortKey),
+    });
+  }
+  if (payroll) {
+    const interval = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.economy.postingIntervalMinutes;
+    const index = cards.findIndex(card => card.kind === "resource");
+    cards.splice(index < 0 ? cards.length : index, 0, {
+      id: "need.finance.payroll", kind: "payroll", title: "Next payroll is underfunded",
+      why: `${clinicMoney(payroll.shortfall)} is missing.${payroll.atRiskNames.length ? ` ${payroll.atRiskNames.join(", ")} could quit.` : " Staff morale is at risk."}`,
+      sortKey: payroll.onset, timeLabel: facilityTimeLabel(state, payroll.onset), action: payroll.action,
+      actionLabel: payroll.action.kind === "emergency_consult" ? `Emergency consult · +${clinicMoney(payroll.emergencyPayment)}` : "Lower advertising one step",
+      targetType: "money",
+      deadline: { minutesLeft: payroll.minutesLeft, windowMinutes: interval, label: `Posting ${facilityTimeLabel(state, payroll.postingTick)}` },
+    });
+  }
+  return cards;
+}
+
+type TipQuote = {
+  receiptId: string;
+  action: NonNullable<ReturnType<typeof evaluateGuidanceTipCandidates>[number]["action"]>;
+  actionLabel: string | undefined;
+};
+
+function readTipQuotes(state: GameState): TipQuote[] {
+  const history = state.alertHumor.guidanceTips?.history;
+  if (!history?.length) return [];
+  const latestTipIds = new Map(history.map(receipt => [`${receipt.tipId}|${receipt.targetKey}`, receipt.id]));
+  const candidates = new Map(evaluateGuidanceTipCandidates(state).map(tip => [`${tip.id}|${tip.targetKey}`, tip]));
+  return history.flatMap(receipt => {
+    const key = `${receipt.tipId}|${receipt.targetKey}`;
+    const candidate = latestTipIds.get(key) === receipt.id ? candidates.get(key) : undefined;
+    return candidate?.action ? [{ receiptId: receipt.id, action: candidate.action, actionLabel: candidate.actionLabel }] : [];
+  });
+}
+
+/** The APP hiring receipt has a single producer with static setup, funding
+ * and recent-fix inputs. Use the domain evaluator for mixed/live care tips. */
+function appHiringTipInputs(state: GameState, sources: ClinicFeedSources, posting: number) {
+  if (!sources.tips.length || sources.tips.some(receipt => receipt.tipId !== "tip.app.hire")) return undefined;
+  if (state.facilityLevel !== 4 || state.employees.some(employee => employee.staffRoleDefinitionId === "staff.app")) return [];
+  const role = getStaffRoleDefinition("staff.app")!;
+  const remaining = state.cashCents - Math.round(role.hiringCost * 100);
+  const funded = state.cash >= role.hiringCost &&
+    remaining >= PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.emergencyGlp1.lowCashAlertThreshold * 100 && remaining >= posting;
+  const looks = staffStillEligibleEntries(role.id).some(entry => !state.employees.some(employee =>
+    employee.appearance.stillId === entry.stillId) && !(state.departingEmployees ?? []).some(employee =>
+    employee.appearance.stillId === entry.stillId));
+  // As long as the events match, the number still inside the recent-fix
+  // window changes exactly when any possible home crosses its time boundary.
+  const recentFixes = sources.events.filter(event => (event.type === "room_placed" || event.type === "room_moved" ||
+    event.type === "door_placed") && state.facilityTick - event.facilityTick < GUIDANCE_TIP_POLICY.recentFixMinutes).length;
+  return [funded, looks, recentFixes];
+}
+
+interface FeedCheck {
+  read: (state: GameState, target: string) => unknown;
+  target: string;
+  value: unknown;
+}
+
+interface FeedRead {
+  tipQuotes: TipQuote[];
+  checks: FeedCheck[];
+  usesWallClock: boolean;
+}
+
+interface FeedClock {
+  histories: GameState["learningHistories"];
+  sampledAt: number;
+  nextDueAt: number;
+}
+
+function readFeedClock(state: GameState): FeedClock {
+  const sampledAt = Date.now();
+  let nextDueAt = Infinity;
+  for (const history of Object.values(state.learningHistories)) {
+    const due = history.card.dueAtMs;
+    if (due > sampledAt && due < nextDueAt) nextDueAt = due;
+  }
+  return { histories: state.learningHistories, sampledAt, nextDueAt };
+}
+
+export function clinicFeedClockHasChanged(cache: ClinicAlertReuse): boolean {
+  const clock = cache.messages?.clock;
+  if (!clock) return false;
+  const now = Date.now();
+  return now < clock.sampledAt || now >= clock.nextDueAt;
+}
+
+const balance = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease;
+const waterIsLow = (state: GameState) => state.environment.waterCoolerFillPercent <= balance.environment.waterCoolerLowThreshold;
+const evsRemedy = (state: GameState) => state.rooms.some(room => room.roomDefinitionId === "room.evs_closet")
+  ? hireRemedy(state, "staff.evs_worker") : buildRemedy(state, "room.evs_closet");
+const waterOffer = (state: GameState) => hasAutoWaterCoverage(state) ? "covered"
+  : !waterIsLow(state) ? "refilled" : getClinicAlertActionProblem(state, { kind: "refill_water" }) ? "blocked" : "available";
+
+function litterOffer(state: GameState, targetId?: string) {
+  const litterId = targetId ?? state.environment.litterItems[0]?.id;
+  if (!litterId || hasAutoTrashCoverage(state, litterId) ||
+    state.environment.founderActivity?.kind === "collect_litter" && state.environment.founderActivity.targetId === litterId) return null;
+  const action = { kind: "collect_litter", litterId } as const;
+  return { action, available: !getClinicAlertActionProblem(state, action) };
+}
+const defaultLitterOffer = (state: GameState) => litterOffer(state);
+
+function advertisingOffer(state: GameState) {
+  if (!canRecommendAdvertising(state)) return null;
+  const action = { kind: "set_advertising", level: state.advertisingLevel + 1, fromLevel: state.advertisingLevel } as const;
+  return { action, available: !getClinicAlertActionProblem(state, action) };
+}
+
+function upgradeOffer(state: GameState, roomId: string) {
+  const cost = getNextRoomUpgradeCost(state, roomId);
+  const action = { kind: "upgrade_room", roomId, expectedCost: cost ?? undefined } as const;
+  return cost !== null && state.cash - cost >= balance.emergencyGlp1.lowCashAlertThreshold &&
+    !upcomingOperatingPostingIsUnderfunded(state, PROTOTYPE_DOMAIN_CONTEXT) && !getClinicAlertActionProblem(state, action)
+    ? { action, cost } : null;
+}
+
+function xrayRemedy(state: GameState) {
+  return missingResourceRemedy(state, { roomDefinitionId: "room.xray", staffRoleDefinitionIds: ["staff.imaging_technician"],
+    providerRoleDefinitionIds: [], founderEligible: false, stationKind: null });
+}
+
+function emergencyOffer(state: GameState) {
+  return [!getClinicAlertActionProblem(state, { kind: "emergency_consult" }), state.cash <= 0 ? "zero" :
+    state.cash < balance.emergencyGlp1.lowCashAlertThreshold ? "low" : "funded"] as const;
+}
+
+function buildOrAccessRemedy(state: GameState, definitionId: string) {
+  const existing = state.rooms.find(room => room.roomDefinitionId === definitionId);
+  return existing ? (!isRoomOperationalForFacilityWork(state, existing.id) ? accessRemedy(state, existing.id) : null) : buildRemedy(state, definitionId);
+}
+
+function canOpenPatient(state: GameState, encounterId: string) {
+  return !getClinicAlertActionProblem(state, { kind: "open_chart", encounterId });
 }
 
 /** Feed projection is distinct from admission; M3 supplies ordinary tip rows here. */
-export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
-  const needs = createNeedsYouView(state);
+export function createClinicFeedView(state: GameState, projectedNeeds?: NeedsYouItemView[], input?: FeedRead): MessageBoardItemView[] {
+  const needs = projectedNeeds ?? createNeedsYouView(state);
   const livePatients = new Set(needs.flatMap((card) => card.pin?.kind === "patient" ? [card.pin.id] : []));
+  const watch = <T>(read: (clinic: GameState, target: string) => T, target = "", wallClock = false): T => {
+    const value = read(state, target);
+    if (input) {
+      input.checks.push({ read, target, value });
+      if (wallClock) input.usesWallClock = true;
+    }
+    return value;
+  };
   const events = new Map(state.events.map((event) => [event.id, event]));
   const occurrences = new Map(state.environment.facilityConditionOccurrences.map((occurrence) => [occurrence.id, occurrence]));
   const renewedOccurrences = supersededConditionOccurrenceIds(state.environment.facilityConditionOccurrences);
@@ -232,9 +406,10 @@ export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
     if (!occurrence && state.alertHumor.guidanceTips && item.persistent &&
       (item.category === "guidance" || item.id.startsWith("persistent.environment.") || item.id.startsWith("persistent.progress.")) &&
       ["build_mode", "staff_role", "room", "employee", "litter", "water_cooler", "advertising", "goal"].includes(item.targetType ?? "")) return [];
-    if (event?.type === "water_cooler_low" && guidanceOwnsCondition(state, "empty_water_cooler") && state.environment.waterCoolerFillPercent <= PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.environment.waterCoolerLowThreshold) return [];
-    if (guidanceDeliveryUnlocked(state) && state.alertHumor.guidanceTips?.history.some((tip) => tip.tipId === "tip.cash.manual-consult") &&
-      (occurrence?.conditionKey === "low_cash" || occurrence?.conditionKey === "no_cash") && occurrence.resolvedAtFacilityTick === null) return [];
+    if (event?.type === "water_cooler_low" && guidanceOwnsCondition(state, "empty_water_cooler") &&
+      watch(waterIsLow)) return [];
+    if ((occurrence?.conditionKey === "low_cash" || occurrence?.conditionKey === "no_cash") && occurrence.resolvedAtFacilityTick === null &&
+      state.alertHumor.guidanceTips?.history.some(tip => tip.tipId === "tip.cash.manual-consult") && watch(guidanceDeliveryUnlocked)) return [];
     if (renewedOccurrences.has(item.id)) return [];
     if ((event?.definitionId === "alert.patient.departure-risk" && livePatients.has(event.encounterId ?? "")) ||
       (item.id.startsWith("event.patient-departure-risk.") && item.targetId && livePatients.has(item.targetId))) return [];
@@ -267,7 +442,10 @@ export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
       return [{ ...base, rowKind: "resolved", speaker: "Handled", message: `${name} was close to walking out. That warning ended.`, actionLabel: undefined, targetType: undefined, targetId: undefined }];
     }
     if (occurrence?.resolvedAtFacilityTick != null) {
-      return [{ ...base, rowKind: "resolved", speaker: "Handled", message: `${item.title ?? "Clinic condition"} was resolved.`,
+      // The legacy board can briefly attach active targets to a historical
+      // occurrence. Keep the handled row's cleared fields in the same order.
+      const { actionLabel: _label, targetType: _targetType, targetId: _targetId, ...handled } = base;
+      return [{ ...handled, rowKind: "resolved", speaker: "Handled", message: `${item.title ?? "Clinic condition"} was resolved.`,
         timeLabel: facilityTimeLabel(state, occurrence.resolvedAtFacilityTick), sortKey: occurrence.resolvedAtFacilityTick,
         actionLabel: undefined, targetType: undefined, targetId: undefined }];
     }
@@ -286,64 +464,62 @@ export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
     if (key === "dirty_cleanliness") {
       const evs = state.employees.find((employee) => employee.staffRoleDefinitionId === "staff.evs_worker" && isEmployeeAssignedToOperationalRoom(state, employee.id));
       if (evs) return [];
-      const remedy = state.rooms.some((room) => room.roomDefinitionId === "room.evs_closet") ? hireRemedy(state, "staff.evs_worker") : buildRemedy(state, "room.evs_closet");
+      const remedy = watch(evsRemedy);
       return [{ ...base, message: "Room cleanliness is low. EVS coverage restores it; room upgrades do not.", actionLabel: remedy?.actionLabel, action: remedy?.action, targetType: undefined, targetId: undefined }];
     }
     if (item.targetType === "water_cooler" || event?.type === "water_cooler_low") {
-      if (hasAutoWaterCoverage(state)) return [];
-      if (state.environment.waterCoolerFillPercent > PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.environment.waterCoolerLowThreshold) return [{ ...base, rowKind: "resolved", message: "The water cooler was refilled.", actionLabel: undefined, targetType: undefined, targetId: undefined }];
       const action: ClinicAlertAction = { kind: "refill_water" };
-      return [{ ...base, action: getClinicAlertActionProblem(state, action) ? undefined : action,
-        actionLabel: getClinicAlertActionProblem(state, action) ? undefined : "Send founder to refill", targetType: undefined, targetId: undefined }];
+      const water = watch(waterOffer);
+      if (water === "covered") return [];
+      if (water === "refilled") return [{ ...base, rowKind: "resolved", message: "The water cooler was refilled.", actionLabel: undefined, targetType: undefined, targetId: undefined }];
+      return [{ ...base, action: water === "available" ? action : undefined,
+        actionLabel: water === "available" ? "Send founder to refill" : undefined, targetType: undefined, targetId: undefined }];
     }
     if (item.targetType === "litter" || key === "visible_litter") {
-      const litterId = item.targetId ?? state.environment.litterItems[0]?.id;
-      if (!litterId || hasAutoTrashCoverage(state, litterId) || state.environment.founderActivity?.kind === "collect_litter" && state.environment.founderActivity.targetId === litterId) return [];
-      const action: ClinicAlertAction = { kind: "collect_litter", litterId };
-      return [{ ...base, action: getClinicAlertActionProblem(state, action) ? undefined : action,
-        actionLabel: getClinicAlertActionProblem(state, action) ? undefined : "Send founder to clean", targetType: undefined, targetId: undefined }];
+      const litter = item.targetId === undefined ? watch(defaultLitterOffer) : watch(litterOffer, item.targetId);
+      if (!litter) return [];
+      return [{ ...base, action: litter.available ? litter.action : undefined,
+        actionLabel: litter.available ? "Send founder to clean" : undefined, targetType: undefined, targetId: undefined }];
     }
     if (item.targetType === "advertising" || key === "advertising_recommended") {
-      if (!canRecommendAdvertising(state)) return [];
-      const action: ClinicAlertAction = { kind: "set_advertising", level: state.advertisingLevel + 1, fromLevel: state.advertisingLevel };
+      const offer = watch(advertisingOffer, "", true);
+      if (!offer) return [];
+      const { action, available } = offer;
       const tier = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.advertising.levels.find((level) => level.level === action.level);
-      return [{ ...base, message: "Arrivals are quiet and the clinic has capacity. Local listings can shorten the wait.", action: getClinicAlertActionProblem(state, action) ? undefined : action,
-        actionLabel: getClinicAlertActionProblem(state, action) ? undefined : `Raise advertising · ${clinicMoney(tier?.hourlyCost ?? 0)}/hour`, targetType: undefined, targetId: undefined }];
+      return [{ ...base, message: "Arrivals are quiet and the clinic has capacity. Local listings can shorten the wait.", action: available ? action : undefined,
+        actionLabel: available ? `Raise advertising · ${clinicMoney(tier?.hourlyCost ?? 0)}/hour` : undefined, targetType: undefined, targetId: undefined }];
     }
     if (key === "room_upgrade_requested" || item.id.startsWith("persistent.room-upgrade-requested.")) {
       const room = state.rooms.find((candidate) => candidate.id === item.targetId);
       if (!room) return [{ ...base, message: occurrence?.message ?? item.message, actionLabel: undefined, targetType: undefined, targetId: undefined }];
       const name = getRoomDefinition(room.roomDefinitionId)?.displayName ?? "Room";
-      const cost = getNextRoomUpgradeCost(state, room.id);
-      const action: ClinicAlertAction = { kind: "upgrade_room", roomId: room.id, expectedCost: cost ?? undefined };
-      const canBuy = cost !== null && state.cash - cost >= PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.emergencyGlp1.lowCashAlertThreshold && !upcomingOperatingPostingIsUnderfunded(state, PROTOTYPE_DOMAIN_CONTEXT) && !getClinicAlertActionProblem(state, action);
+      const purchase = watch(upgradeOffer, room.id);
       return [{ ...base, message: `${name} could use an upgrade. ${getRoomUpgradePerPurchaseLabel(room.roomDefinitionId) ?? "Its next upgrade improves the room."}`,
-        action: canBuy ? action : undefined, actionLabel: canBuy ? `Upgrade ${name} · ${clinicMoney(cost!)} (+${clinicMoney(getRoomDefinition(room.roomDefinitionId)?.upkeepPerUpgradeLevel ?? 0)}/hour)` : undefined, targetType: undefined, targetId: undefined }];
+        action: purchase?.action, actionLabel: purchase ? `Upgrade ${name} · ${clinicMoney(purchase.cost)} (+${clinicMoney(getRoomDefinition(room.roomDefinitionId)?.upkeepPerUpgradeLevel ?? 0)}/hour)` : undefined, targetType: undefined, targetId: undefined }];
     }
     if (key === "unavailable_onsite_xray") {
-      const remedy = missingResourceRemedy(state, { roomDefinitionId: "room.xray", staffRoleDefinitionIds: ["staff.imaging_technician"], providerRoleDefinitionIds: [], founderEligible: false, stationKind: null });
+      const remedy = watch(xrayRemedy);
       if (!remedy) return [];
       return [{ ...base, message: "On-site X-ray coverage is unavailable for future orders. Accepted off-site work keeps its route.", ...remedy }];
     }
     if (item.targetType === "emergency_glp1" || key === "low_cash" || key === "no_cash") {
       const action: ClinicAlertAction = { kind: "emergency_consult" };
-      const canRun = !getClinicAlertActionProblem(state, action);
-      return [{ ...base, message: state.cash <= 0 ? "Cash is at zero. Operating costs are still accruing." : state.cash < PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.emergencyGlp1.lowCashAlertThreshold ? "Cash is low. Keep operating costs funded." : "The clinic's earlier low-cash warning ended.",
+      const [canRun, cashStatus] = watch(emergencyOffer);
+      return [{ ...base, message: cashStatus === "zero" ? "Cash is at zero. Operating costs are still accruing." : cashStatus === "low" ? "Cash is low. Keep operating costs funded." : "The clinic's earlier low-cash warning ended.",
         action: canRun ? action : undefined, actionLabel: canRun ? `Emergency consult · +${clinicMoney(getEmergencyGlp1Status(state).payment)}` : undefined, targetType: canRun ? "money" : undefined, targetId: undefined }];
     }
     if (item.targetType === "staff_role" && item.targetId) {
-      const remedy = hireRemedy(state, item.targetId);
+      const remedy = watch(hireRemedy, item.targetId);
       return [{ ...base, action: remedy?.action, actionLabel: remedy?.actionLabel, targetType: undefined, targetId: undefined,
         message: item.message.replace("Hire one or restore their room assignment.", "Hire coverage when a staff place is free.") }];
     }
     if (item.targetType === "build_mode" && item.targetId) {
-      const existing = state.rooms.find((room) => room.roomDefinitionId === item.targetId);
-      const remedy = existing ? (!isRoomOperationalForFacilityWork(state, existing.id) ? accessRemedy(state, existing.id) : null) : buildRemedy(state, item.targetId);
+      const remedy = watch(buildOrAccessRemedy, item.targetId);
       return [{ ...base, action: remedy?.action, actionLabel: remedy?.actionLabel, targetType: undefined, targetId: undefined }];
     }
     if (item.targetType === "patient" && item.targetId) {
       const action: ClinicAlertAction = { kind: "open_chart", encounterId: item.targetId };
-      const canOpen = !getClinicAlertActionProblem(state, action);
+      const canOpen = watch(canOpenPatient, item.targetId);
       return [{ ...base, action: canOpen ? action : undefined, actionLabel: canOpen ? "Open chart" : undefined, targetType: undefined, targetId: undefined }];
     }
     return [base];
@@ -360,10 +536,9 @@ export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
         reviewLine: snapshot.reviewLine, partial: snapshot.partial } } : {}),
     });
   }
-  const tipCandidates = state.alertHumor.guidanceTips?.history.length ? evaluateGuidanceTipCandidates(state) : [];
-  const latestTipIds = new Map((state.alertHumor.guidanceTips?.history ?? []).map((receipt) => [`${receipt.tipId}|${receipt.targetKey}`, receipt.id]));
+  const tipQuotes = new Map((input?.tipQuotes ?? readTipQuotes(state)).map(quote => [quote.receiptId, quote]));
   for (const receipt of state.alertHumor.guidanceTips?.history ?? []) {
-    const candidate = latestTipIds.get(`${receipt.tipId}|${receipt.targetKey}`) === receipt.id ? tipCandidates.find((tip) => tip.id === receipt.tipId && tip.targetKey === receipt.targetKey) : undefined;
+    const candidate = tipQuotes.get(receipt.id);
     feed.push({ id: receipt.id, rowKind: "tip", category: "guidance", priority: "informational", speaker: receipt.speaker,
       message: receipt.message, sortKey: receipt.emittedAtTick, timeLabel: facilityTimeLabel(state, receipt.emittedAtTick),
       guidanceTopicIds: guidanceTopicsForTip(state, receipt.tipId, candidate?.action),
@@ -374,4 +549,52 @@ export function createClinicFeedView(state: GameState): MessageBoardItemView[] {
       : item.action?.kind === "restore_access" && state.rooms.some((room) => room.id === (item.action as {roomId: string}).roomId && room.roomDefinitionId === "room.examination") ? ["exam-access"] : undefined),
     message: item.action && item.rowKind !== "tip" ? problemOnlyActionCopy(item.message) : item.message,
   })).sort((left, right) => (left.sortKey ?? 0) - (right.sortKey ?? 0)).slice(-80);
+}
+
+export interface ClinicAlertReuse {
+  needsYou?: { inputs: NeedsYouInputs; view: NeedsYouItemView[] };
+  messages?: {
+    sources: ClinicFeedSources;
+    facility: ReturnType<typeof readClinicFeedFacility>;
+    board: ReturnType<typeof readClinicBoardInputs>;
+    appHiring: ReturnType<typeof appHiringTipInputs>;
+    feed: FeedRead;
+    clock?: FeedClock;
+    view: MessageBoardItemView[];
+  };
+}
+
+export function projectClinicAlerts(
+  state: GameState, progression: ReturnType<typeof getFacilityProgressionStatus>, cache?: ClinicAlertReuse,
+  projectedFacility?: ClinicFeedFacility,
+): { messages: MessageBoardItemView[]; needsYou: NeedsYouItemView[] } {
+  if (!cache) {
+    const needsYou = createNeedsYouView(state);
+    return { messages: createClinicFeedView(state, needsYou), needsYou };
+  }
+  const posting = projectedNextOperatingPostingCents(state, PROTOTYPE_DOMAIN_CONTEXT);
+  const inputs = readNeedsYouInputs(state, state.employees.length ? posting : 0);
+  if (!cache.needsYou || !sameViewValue(cache.needsYou.inputs, inputs)) {
+    cache.needsYou = { inputs, view: createNeedsYouView(state, inputs) };
+  }
+  const needsYou = cache.needsYou.view;
+  const old = cache.messages;
+  const sources = readClinicFeedSources(state, old?.sources);
+  const facility = projectedFacility ?? readClinicFeedFacility(state, old?.facility);
+  const board = readClinicBoardInputs(state, sources, needsYou, progression, posting > 0 && state.cashCents < posting);
+  const appHiring = appHiringTipInputs(state, sources, posting);
+  const sameSources = old && sources === old.sources && facility === old.facility;
+  const tipQuotes = sameSources && appHiring !== undefined && sameViewValue(appHiring, old.appHiring)
+    ? old.feed.tipQuotes : readTipQuotes(state);
+  if (sameSources && sameViewValue(board, old.board) && sameViewValue(tipQuotes, old.feed.tipQuotes) &&
+    old.feed.checks.every(check => sameViewValue(check.value, check.read(state, check.target)))) {
+    if (old.clock && (old.clock.histories !== state.learningHistories || clinicFeedClockHasChanged(cache))) old.clock = readFeedClock(state);
+    return { messages: old.view, needsYou };
+  }
+
+  const feed: FeedRead = { tipQuotes, checks: [], usesWallClock: false };
+  const messages = createClinicFeedView(state, needsYou, feed);
+  cache.messages = { sources, facility, board, appHiring, feed, view: messages,
+    clock: feed.usesWallClock ? readFeedClock(state) : undefined };
+  return { messages, needsYou };
 }
