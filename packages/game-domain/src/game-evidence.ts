@@ -176,41 +176,76 @@ function exactFields(value: object, fields: readonly string[]): void {
   if (Object.keys(value).length !== fields.length || fields.some(field => !Object.hasOwn(value, field))) throw new GameEvidenceError("contract-fields");
 }
 
-/** Exact domain ownership paths, not a heuristic based on property names. */
-function kindAt(path: readonly string[]): GameEvidenceKind | undefined {
-  const [root, second, third, fourth, fifth, sixth] = path;
-  if (root === "encounters" || root === "employeeDiscussions") {
-    const identity = root === "encounters" ? ["id", "patientDisplayName", "patientAppearance", "arrivalClass"]
-      : ["id", "clinicalReleaseId", "employeeId", "employeeDisplayName", "employeeAppearance", "createdAtFacilityTick"];
-    if (path.length === 3 && identity.includes(third ?? "") || root === "encounters" && path.length === 4 && third === "waiting" && fourth === "arrivedAtTick") return "episode-identity";
-    if (third === "steps" && path.length === 5 && ["nodeIndex", "decisionNodeId", "questionVariantId", "primaryConceptId"].includes(fifth ?? "")) return "decision-identity";
-    if (path.at(-1) === "resultNarrative" && (third === "pendingResult" && path.length === 4 || third === "steps" && fifth === "result" && path.length === 6)) return "frozen-result-text";
+type ProofKindAt = (path: readonly string[]) => GameEvidenceKind | undefined;
+const encounterIdentity = ["id", "patientDisplayName", "patientAppearance", "arrivalClass"];
+const discussionIdentity = ["id", "clinicalReleaseId", "employeeId", "employeeDisplayName", "employeeAppearance", "createdAtFacilityTick"];
+const decisionIdentity = ["nodeIndex", "decisionNodeId", "questionVariantId", "primaryConceptId"];
+const inspectionReports = ["lastReport", "latestCompletedReport", "bestCompletedReport"];
+
+function episodeKindAt(path: readonly string[], identity: readonly string[]): GameEvidenceKind | undefined {
+  const field = path[2];
+  if (path.length === 3) {
+    if (identity.includes(field ?? "")) return "episode-identity";
+    if (field === "frozenCase") return "frozen-case";
   }
-  if (root === "serviceOperations" && path.length === 3) {
-    if (third === "frozenOperationPhases") return "frozen-work";
-    if (third === "testChoiceOrder") return "frozen-order";
+  if (path.length === 4) {
+    if (field === "answers") return "answer";
+    if (field === "pendingResult" && path[3] === "resultNarrative") return "frozen-result-text";
   }
-  if ((root === "encounters" || root === "employeeDiscussions") && path.length === 3 && third === "frozenCase") return "frozen-case";
-  if ((root === "encounters" || root === "employeeDiscussions") &&
-    (path.length === 4 && third === "answers" || path.length === 5 && third === "steps" && fifth === "answer")) return "answer";
-  if (root === "learningHistories" && path.length === 3 && third === "card") return "card-state";
-  if (root === "learningHistories" && path.length === 4 && third === "reviews") return "review";
-  if (path.length === 2) {
-    const top: Record<string, GameEvidenceKind> = { reviewIntents: "review-intent", settlements: "settlement",
-      serviceIncomeReceipts: "income", operationReceipts: "operation", events: "event" };
-    if (root && Object.hasOwn(top, root)) return top[root];
-    if (root === "levelFourCompletion" && ["pediatricVisitWithParent", "woundOstomyCareVisit"].includes(second ?? "")) return "completion-witness";
-  }
-  if (root === "levelFive") {
-    if (second === "inspection" && path.length === 3) {
-      if (["lastReport", "latestCompletedReport", "bestCompletedReport"].includes(third ?? "")) return "inspection-report";
-      if (third === "preparation") return "inspection-preparation";
+  if (field === "steps") {
+    if (path.length === 5) {
+      if (decisionIdentity.includes(path[4] ?? "")) return "decision-identity";
+      if (path[4] === "answer") return "answer";
     }
-    if (second === "progress" && third === "inspectionUnlocked" && path.length === 3) return "inspection-unlock";
-    if (second === "progress" && third === "gameFinished" && fourth === "firstCompletedReport" && path.length === 4) return "inspection-report";
-    if (second === "inspection" && third === "run" && fourth === "accumulators" && fifth === "presentedQuestions" && sixth !== undefined && path.length === 6) return "inspection-question";
+    if (path.length === 6 && path[4] === "result" && path[5] === "resultNarrative") return "frozen-result-text";
   }
   return undefined;
+}
+
+const collectionEntryKind = (kind: GameEvidenceKind): ProofKindAt => path => path.length === 2 ? kind : undefined;
+
+/** Exact domain ownership paths. The roots also drive pre-retirement capture. */
+const proofKindsByRoot = new Map<keyof GameState, ProofKindAt>([
+  ["encounters", path => {
+    if (path.length === 4 && path[2] === "waiting" && path[3] === "arrivedAtTick") return "episode-identity";
+    return episodeKindAt(path, encounterIdentity);
+  }],
+  ["employeeDiscussions", path => episodeKindAt(path, discussionIdentity)],
+  ["serviceOperations", path => {
+    if (path.length !== 3) return undefined;
+    if (path[2] === "frozenOperationPhases") return "frozen-work";
+    if (path[2] === "testChoiceOrder") return "frozen-order";
+    return undefined;
+  }],
+  ["learningHistories", path => {
+    if (path.length === 3 && path[2] === "card") return "card-state";
+    if (path.length === 4 && path[2] === "reviews") return "review";
+    return undefined;
+  }],
+  ["reviewIntents", collectionEntryKind("review-intent")],
+  ["settlements", collectionEntryKind("settlement")],
+  ["serviceIncomeReceipts", collectionEntryKind("income")],
+  ["operationReceipts", collectionEntryKind("operation")],
+  ["events", collectionEntryKind("event")],
+  ["levelFourCompletion", path => path.length === 2 && (path[1] === "pediatricVisitWithParent" || path[1] === "woundOstomyCareVisit")
+    ? "completion-witness" : undefined],
+  ["levelFive", path => {
+    const [, section, field, child, entries, entry] = path;
+    if (section === "inspection") {
+      if (path.length === 3 && inspectionReports.includes(field ?? "")) return "inspection-report";
+      if (path.length === 3 && field === "preparation") return "inspection-preparation";
+      if (path.length === 6 && field === "run" && child === "accumulators" && entries === "presentedQuestions" && entry !== undefined) return "inspection-question";
+    }
+    if (section === "progress") {
+      if (path.length === 3 && field === "inspectionUnlocked") return "inspection-unlock";
+      if (path.length === 4 && field === "gameFinished" && child === "firstCompletedReport") return "inspection-report";
+    }
+    return undefined;
+  }],
+]);
+
+function kindAt(path: readonly string[]): GameEvidenceKind | undefined {
+  return proofKindsByRoot.get(path[0] as keyof GameState)?.(path);
 }
 
 const indexes = new WeakMap<GameEvidenceArchive, EvidenceIndex<string>>();
@@ -552,17 +587,39 @@ export function restoreGameEvidenceImportSource(evidence: GameEvidenceArchive): 
   return asObject(resolve(evidence.baseline.source, evidence));
 }
 
-function retainRemoved(builder: EvidenceBuilder, before: EvidenceObject, after: GameState): void {
-  const dictionaries: Array<[string, GameEvidenceKind]> = [["encounters", "retired-encounter"]];
-  for (const [field, kind] of dictionaries) {
-    const old = asObject(before[field]);
-    const present = new Set(Object.keys((after as unknown as Record<string, unknown>)[field] as object));
-    for (const [id, value] of Object.entries(old)) if (!present.has(id)) builder.put(kind, value);
+const retiredEncounterField = "encounters";
+const retiredArrayKinds = [["serviceOperations", "retired-service"], ["retailOperations", "retired-retail"],
+  ["retailExternalActors", "retired-actor"], ["retailOrders", "retired-order"]] as const;
+
+// Proof branches admit facts here. Only retirement collections are needed after the reducer returns.
+const preRetirementFields = new Map<string, boolean>([
+  ...Array.from(proofKindsByRoot.keys(), field => [field, false] as const),
+  [retiredEncounterField, true],
+  ...retiredArrayKinds.map(([field]) => [field, true] as const),
+]);
+
+function projectBeforeRetirement(builder: EvidenceBuilder, settled: GameState, priorState: GameState, priorProjection: EvidenceObject): EvidenceObject {
+  const source = settled as unknown as EvidenceObject, previous = priorState as unknown as EvidenceObject;
+  const captured: EvidenceObject = {};
+  // Walk the settled state's keys so first admissions keep their order before later events and the receipt.
+  for (const field of Object.keys(source)) {
+    const retain = preRetirementFields.get(field);
+    if (retain === undefined) continue;
+    const priorValue = previous[field];
+    const normalized = freezeEvidence(normalizeEvidence(source[field], priorValue));
+    if (normalized === undefined) continue;
+    const projected = builder.project(normalized, [field], priorValue, priorProjection[field]);
+    if (retain) captured[field] = projected;
   }
-  const collections: Array<[keyof GameState, GameEvidenceKind]> = [["serviceOperations", "retired-service"],
-    ["retailOperations", "retired-retail"], ["retailExternalActors", "retired-actor"], ["retailOrders", "retired-order"]];
-  for (const [field, kind] of collections) {
-    const present = new Set((after[field] as Array<{ id: string }>).map(value => value.id));
+  return captured;
+}
+
+function retainRemoved(builder: EvidenceBuilder, before: EvidenceObject, after: GameState): void {
+  const encounters = asObject(before[retiredEncounterField]);
+  const presentEncounters = new Set(Object.keys(after[retiredEncounterField]));
+  for (const [id, value] of Object.entries(encounters)) if (!presentEncounters.has(id)) builder.put("retired-encounter", value);
+  for (const [field, kind] of retiredArrayKinds) {
+    const present = new Set(after[field].map(value => value.id));
     for (const value of before[field] as EvidenceJson[]) if (!present.has(String(asObject(value).id))) builder.put(kind, value);
   }
 }
@@ -587,7 +644,7 @@ export function applyGameEvidenceCommand(checkpoint: GameEvidenceCheckpoint, com
   const before = runtime.projected;
   let beforeRetirement: EvidenceObject | undefined;
   const next = withGameEvidenceObserver({
-    beforeRetirement: value => { beforeRetirement = asObject(builder.project(freezeEvidence(normalizeEvidence(value, state)) as unknown as EvidenceObject, [], state as unknown as EvidenceObject, before)); },
+    beforeRetirement: value => { beforeRetirement = projectBeforeRetirement(builder, value, state, before); },
     event: value => { builder.put("event", asJson(value)); },
     receipt: value => { builder.put("operation", asJson(value)); },
   }, () => gameReducer(state, command, context));
