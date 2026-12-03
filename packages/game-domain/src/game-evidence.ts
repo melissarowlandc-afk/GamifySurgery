@@ -69,18 +69,41 @@ export interface GameEvidenceDelta {
   readonly patches: readonly EvidencePatch[];
   readonly records: readonly GameEvidenceRecord[];
 }
+
+/** One scalar minute write costs at least 86 bytes including its separator.
+ * A bucket of three nonnegative safe integers takes at most 53 bytes.
+ * Eight changed minutes and 75% coverage leave room for the array framing.
+ * Stop once the remaining positions cannot change the choice. */
+export function shouldReplaceOutsideReadReceipts(before: readonly EvidenceJson[], after: readonly EvidenceJson[]): boolean {
+  const overlap = Math.min(before.length, after.length);
+  let needed = Math.max(8, Math.ceil(after.length * 3 / 4));
+  for (let i = 0; overlap - i >= needed; i++) {
+    const previous = before[i], current = after[i];
+    if (Array.isArray(previous) && Array.isArray(current) && previous[0] !== current[0]) {
+      needed--;
+      if (needed === 0) return true;
+    }
+  }
+  return false;
+}
+
 /** Local journal dialect only: array indices/length avoid rewriting a whole
  * operational collection when one actor changes. Account patches stay intact. */
 function journalPatches(before: EvidenceJson, after: EvidenceJson, path: string[] = []): EvidencePatch[] {
   if (before === after) return [];
-  const patches: EvidencePatch[] = [];
   if (Array.isArray(before) && Array.isArray(after)) {
+    if (path.length === 2 && path[0] === "historyCompaction" && path[1] === "outsideReadReceipts" &&
+        shouldReplaceOutsideReadReceipts(before, after)) {
+      return [{ path, present: true, value: after }];
+    }
+    const patches: EvidencePatch[] = [];
     for (let i = 0; i < Math.min(before.length, after.length); i++) patches.push(...journalPatches(before[i]!, after[i]!, [...path, String(i)]));
     for (let i = before.length; i < after.length; i++) patches.push({ path: [...path, String(i)], present: true, value: after[i]! });
     if (after.length < before.length) patches.push({ path: [...path, "length"], present: true, value: after.length });
     return patches;
   }
   if (jsonObject(before) && jsonObject(after)) {
+    const patches: EvidencePatch[] = [];
     for (const key of Object.keys(before)) {
       if (!Object.hasOwn(after, key)) patches.push({ path: [...path, key], present: false });
       else patches.push(...journalPatches(before[key]!, after[key]!, [...path, key]));

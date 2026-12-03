@@ -15,6 +15,7 @@ export default defineConfig({
     // Hosted CI runners have about two slow cores; keep the local 5 s default
     // but allow long simulations to finish there instead of timing out.
     testTimeout: process.env.CI ? 60_000 : 5_000,
+    hookTimeout: process.env.CI ? 60_000 : 10_000,
   },
   server: {
     host: "127.0.0.1",

@@ -6,5 +6,6 @@ export default {
     maxWorkers: 4,
     // Hosted CI runners are much slower than local machines; local default stays 5 s.
     testTimeout: process.env.CI ? 60_000 : 5_000,
+    hookTimeout: process.env.CI ? 60_000 : 10_000,
   },
 };
