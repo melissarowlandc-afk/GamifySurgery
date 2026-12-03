@@ -295,7 +295,7 @@ export function ActivePrototypeGame({
 
 interface OpeningLaunchState {
   mode: "opening";
-  profile: LocalPrototypeProfile;
+  loadedProfile: LoadedPrototypeProfile;
   campaignSeed?: string;
   initialStep: "main" | "founder";
   guidanceEnabled?: boolean;
@@ -310,10 +310,9 @@ interface GameLaunchState {
 type LaunchState = OpeningLaunchState | GameLaunchState | { mode: "preparing" };
 
 function initialLaunchState(accountId: string | null): OpeningLaunchState {
-  const loadedProfile = loadPrototypeProfile(accountId);
   return {
     mode: "opening",
-    profile: loadedProfile.profile,
+    loadedProfile: loadPrototypeProfile(accountId),
     initialStep: "main",
     sequence: 0,
   };
@@ -324,9 +323,13 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
   const flow = useLoadingFlow(), manualEntry = useRef(false);
   const loadLaunch = (): LaunchState => { try {
     const initial = initialLaunchState(accountId);
-    if (initialCampaignId && initial.mode === "opening") {
-      const restored = initial.profile.campaigns.find(row => row.campaignId === initialCampaignId)?.status === "archived" ? restoreLocalCampaign(initial.profile, initialCampaignId) : initial.profile;
-      return { mode: "game", loadedProfile: { profile: selectLocalCampaign(restored, initialCampaignId), notice: "This device only. Account progress is separate." } };
+    if (initialCampaignId) {
+      const { loadedProfile } = initial;
+      const requested = loadedProfile.profile.campaigns.find(row => row.campaignId === initialCampaignId);
+      if (requested) {
+        const restored = requested.status === "archived" ? restoreLocalCampaign(loadedProfile.profile, initialCampaignId) : loadedProfile.profile;
+        return { mode: "game", loadedProfile: { ...loadedProfile, profile: selectLocalCampaign(restored, initialCampaignId), notice: "This device only. Account progress is separate." } };
+      }
     }
     return initial;
   } catch (error) { if (error instanceof RuntimeCatalogueRequired) return { mode: "preparing" }; throw error; } };
@@ -355,10 +358,9 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
   useEffect(() => {
     if (typeof indexedDB === "undefined" || launch.mode === "preparing") return;
     let cancelled = false; setLocalRecovery("checking");
-    const profile = launch.mode === "game" ? launch.loadedProfile.profile : launch.profile;
-    void cloudCheckDeadline(import("./session/localProfileJournal").then(module => module.recoverLocalProfile(profile, accountId))).then(profile => {
+    void cloudCheckDeadline(import("./session/localProfileJournal").then(module => module.recoverLocalProfile(launch.loadedProfile.profile, accountId))).then(profile => {
       if (cancelled) return;
-      setLaunch(current => current.mode === "preparing" ? current : current.mode === "game" ? { ...current, loadedProfile: { ...current.loadedProfile, profile } } : { ...current, profile });
+      setLaunch(current => current.mode === "preparing" ? current : { ...current, loadedProfile: { ...current.loadedProfile, profile } });
       setLocalRecovery("ready");
     }).catch(error => { if (!cancelled) { problemDiagnostics.error("local-journal-open", error); setLocalRecovery("failed"); } });
     return () => { cancelled = true; };
@@ -374,9 +376,9 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
     guidanceEnabled?: boolean,
   ) => {
     manualEntry.current = true;
-    setLaunch((current) => ({
+    setLaunch((current) => current.mode === "preparing" ? current : ({
       mode: "opening",
-      profile,
+      loadedProfile: { ...current.loadedProfile, profile },
       ...(campaignSeed ? { campaignSeed } : {}),
       initialStep,
       ...(guidanceEnabled === undefined ? {} : { guidanceEnabled }),
@@ -384,6 +386,7 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
     }));
   };
 
+  const campaignReadNotice = launch.mode === "preparing" ? undefined : launch.loadedProfile.campaignReadNotice;
   const openCampaign = (
     profile: LocalPrototypeProfile,
     campaignId: string,
@@ -396,17 +399,18 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
       mode: "game",
       loadedProfile: {
         profile: selected,
+        campaignReadNotice,
         notice: saved.ok ? notice : `${notice} ${describePrototypeStorageFailure(saved.failure)}`,
       },
     });
   };
 
-  const localCandidates = launch.mode === "opening" ? launch.profile.campaigns.filter(row => row.status === "resumable") : [];
-  const localActiveId = launch.mode === "opening" ? getActiveCampaign(launch.profile)?.campaignId : undefined;
+  const localCandidates = launch.mode === "opening" ? launch.loadedProfile.profile.campaigns.filter(row => row.status === "resumable") : [];
+  const localActiveId = launch.mode === "opening" ? getActiveCampaign(launch.loadedProfile.profile)?.campaignId : undefined;
   const automaticLocalId = localCandidates.find(row => row.campaignId === localActiveId)?.campaignId ?? (localCandidates.length === 1 ? localCandidates[0]!.campaignId : undefined);
   const automaticLocal = Boolean(flow && !manualEntry.current && launch.mode === "opening" && automaticLocalId);
   useEffect(() => {
-    if (automaticLocal && catalogue === "ready" && localRecovery === "ready" && launch.mode === "opening") openCampaign(launch.profile, automaticLocalId!);
+    if (automaticLocal && catalogue === "ready" && localRecovery === "ready" && launch.mode === "opening") openCampaign(launch.loadedProfile.profile, automaticLocalId!);
   }, [automaticLocal, automaticLocalId, catalogue, localRecovery, launch]);
 
   if (catalogue === "failed") return <LoadingScreen status="Opening your clinic data…" stage="opening"
@@ -416,13 +420,15 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
     failure={localRecovery === "failed" ? "Your device save could not be read. Your copies are safe." : null}
     onRetry={() => setLocalRecoveryAttempt(n => n + 1)} />;
   if (launch.mode === "opening") {
+    const { profile } = launch.loadedProfile;
     return (
       <>
       <LoadingScreen active={catalogue !== "ready" || localRecovery !== "ready" || automaticLocal} phase="selection" status="Finding your clinic…" />
       <LoadingRest ready={catalogue === "ready" && localRecovery === "ready" && !automaticLocal} />
       <OpeningSequence
         key={launch.sequence}
-        profile={launch.profile}
+        profile={profile}
+        campaignReadNotice={campaignReadNotice}
         campaignReady={catalogue === "ready" && localRecovery === "ready"}
         campaignSeed={launch.campaignSeed}
         initialStep={launch.initialStep}
@@ -430,7 +436,7 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
         onBeginClinic={(founder, clinicName, campaignSeed, guidanceEnabled) => {
           flow?.begin("hydrate");
           const next = appendLocalCampaign(
-            launch.profile,
+            profile,
             founder,
             clinicName,
             Date.now(),
@@ -442,6 +448,7 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
             mode: "game",
             loadedProfile: {
               profile: next.profile,
+              campaignReadNotice,
               notice: saved.ok
                 ? "New clinic campaign created with fresh learning histories."
                 : `New clinic campaign created, but ${describePrototypeStorageFailure(saved.failure)}`,
@@ -449,11 +456,11 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
           });
         }}
         onResumeCampaign={(campaignId) => {
-          openCampaign(launch.profile, campaignId);
+          openCampaign(profile, campaignId);
         }}
         onRestoreCampaign={(campaignId) => {
           const restored = restoreLocalCampaign(
-            launch.profile,
+            profile,
             campaignId,
           );
           const saved = savePrototypeProfileResult(restored, accountId);
@@ -476,6 +483,7 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
       <> <LoadingRest />
       <OpeningSequence
         profile={launch.loadedProfile.profile}
+        campaignReadNotice={campaignReadNotice}
         campaignReady={catalogue === "ready"}
         initialStep="main"
         onBeginClinic={(founder, clinicName, campaignSeed, guidanceEnabled) => {
@@ -493,6 +501,7 @@ export function AuthenticatedPrototype({ initialCampaignId }: { initialCampaignI
             mode: "game",
             loadedProfile: {
               profile: next.profile,
+              campaignReadNotice,
               notice: saved.ok
                 ? "New clinic campaign created with fresh learning histories."
                 : `New clinic campaign created, but ${describePrototypeStorageFailure(saved.failure)}`,

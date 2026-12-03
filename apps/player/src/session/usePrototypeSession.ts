@@ -10,6 +10,7 @@ import { LocalProfileJournal } from "./localProfileJournal";
 import { cloudCheckDeadline } from "./cloud/checkDeadline";
 import { problemDiagnostics, showCommandProblem } from "../diagnostics/problemDiagnostics";
 import { getBuildAccessWarning, getRoomAccessWarning, presentActionRejection } from "../ui/roomAccessFeedback";
+import { useLoadingFlow } from "../ui/LoadingFlowContext";
 import { questionReviewContext } from "./questionReviewContext";
 import type { SubmitQuestionReviewFlag } from "./questionReviewFlags";
 import {
@@ -547,6 +548,7 @@ export function usePrototypeSession(
       definitionId: string,
       messageOverride?: string,
       titleOverride?: string,
+      showInFeed = shouldStoreSystemNotice(definitionId),
     ) => {
       const definition = alertDefinition(definitionId);
       const facilityTick = stateRef.current.facilityTick;
@@ -585,7 +587,7 @@ export function usePrototypeSession(
               (item) => item.definitionId !== definitionId,
             )
           : withoutResolvedSaveFailure;
-        return shouldStoreSystemNotice(definitionId)
+        return showInFeed
           ? [...consolidated.slice(-19), notice]
           : consolidated;
       });
@@ -593,6 +595,27 @@ export function usePrototypeSession(
     },
     [],
   );
+
+  const loadingFlow = useLoadingFlow();
+  const campaignReadNotice = cloud ? undefined : loadedRef.current.campaignReadNotice;
+  const reportedCampaignReadNotice = useRef(false);
+  useEffect(() => {
+    if (!campaignReadNotice || localPreparation !== "ready" || reportedCampaignReadNotice.current) return;
+    const report = () => {
+      reportedCampaignReadNotice.current = true;
+      publishSystemNotice("alert.system.campaign-restored", campaignReadNotice, "Device saves", true);
+    };
+    if (!loadingFlow?.getSnapshot().active) {
+      report();
+      return;
+    }
+    const unsubscribe = loadingFlow.subscribe(() => {
+      if (loadingFlow.getSnapshot().active) return;
+      unsubscribe();
+      report();
+    });
+    return () => { unsubscribe(); };
+  }, [campaignReadNotice, loadingFlow, localPreparation, publishSystemNotice]);
 
   const cancelScheduledAutosave = useCallback(() => {
     if (autosaveTaskRef.current !== null) {
@@ -2586,9 +2609,7 @@ export function usePrototypeSession(
     facilityCamera,
     summaryVisible,
     announcement,
-    systemNotices: systemNotices.filter((notice) =>
-      shouldStoreSystemNotice(notice.definitionId),
-    ),
+    systemNotices,
     runClinicAlertAction,
     questionReviewFlags,
     togglePause,

@@ -49,6 +49,7 @@ export interface LocalPrototypeProfile {
 export interface LoadedPrototypeProfile {
   profile: LocalPrototypeProfile;
   notice: string;
+  campaignReadNotice?: string;
 }
 
 export type PrototypeStorageFailureCategory =
@@ -102,6 +103,18 @@ interface PersistedPrototypeProfile {
   tutorialDailyRoutinePauseByCampaign: Record<string, boolean>;
   campaigns: PersistedCampaignRecord[];
   pendingUsageQuestions?: QuestionUsageReceipt[];
+}
+
+// Whole-profile writes must carry unreadable rows through without including
+// them in the playable campaign list or the local journal metadata.
+const unreadableProfiles = new WeakMap<Storage, Map<string, readonly string[] | null>>();
+const campaignReadNotice = "Some local campaigns could not be opened. Their saves are still on this device.";
+
+function retainUnreadableRows(storage: Storage, key: string, rows: readonly string[] | null): void {
+  const profiles = unreadableProfiles.get(storage);
+  if (rows?.length === 0) profiles?.delete(key);
+  else if (profiles) profiles.set(key, rows);
+  else unreadableProfiles.set(storage, new Map([[key, rows]]));
 }
 
 function storageFailure(
@@ -184,6 +197,25 @@ function getBrowserStorage():
     return { ok: true, storage };
   } catch (error) {
     return { ok: false, failure: storageFailure(error, "access") };
+  }
+}
+
+function backupUnreadableProfile(storage: Storage, key: string, text: string): PrototypeStorageFailure | null {
+  const backupKey = `${key}.unreadable-backup`;
+  try {
+    let backedUp = storage.getItem(backupKey);
+    if (backedUp === null) {
+      storage.setItem(backupKey, text);
+      backedUp = storage.getItem(backupKey);
+    }
+    return backedUp === text ? null : {
+      category: "validation",
+      operation: "write",
+      name: "UnreadableLocalProfile",
+      message: "The unreadable profile could not be verified in its backup slot.",
+    };
+  } catch (error) {
+    return storageFailure(error, "write", text.length);
   }
 }
 
@@ -373,9 +405,55 @@ function isSafeTimestamp(value: unknown): value is number {
   );
 }
 
+function nextJsonSeparator(text: string, start: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let index = start; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === "\\") index += 1;
+      else if (character === '"') quoted = false;
+    } else if (character === '"') quoted = true;
+    else if (character === "{" || character === "[") depth += 1;
+    else if (character === "}" || character === "]") {
+      if (depth === 0) return index;
+      depth -= 1;
+    } else if (depth === 0 && (character === "," || character === ":")) {
+      return index;
+    }
+  }
+  throw new Error("Invalid local profile JSON.");
+}
+
+/** The envelope has already passed JSON.parse. Copy only the rejected rows'
+ * original text, including any unknown fields and their JSON representation. */
+function readUnreadableRows(text: string, rejected: ReadonlySet<number>): string[] {
+  let campaignsOffset = -1;
+  let offset = text.indexOf("{") + 1;
+  while (true) {
+    const colon = nextJsonSeparator(text, offset);
+    const end = nextJsonSeparator(text, colon + 1);
+    if (JSON.parse(text.slice(offset, colon)) === "campaigns") campaignsOffset = colon + 1;
+    if (text[end] === "}") break;
+    offset = end + 1;
+  }
+  if (campaignsOffset < 0) throw new Error("Missing local campaign rows.");
+
+  const rows: string[] = [];
+  offset = text.indexOf("[", campaignsOffset) + 1;
+  for (let index = 0; rows.length < rejected.size; index += 1) {
+    const end = nextJsonSeparator(text, offset);
+    if (rejected.has(index)) rows.push(text.slice(offset, end));
+    if (text[end] === "]") break;
+    offset = end + 1;
+  }
+  if (rows.length !== rejected.size) throw new Error("Missing unreadable local campaign rows.");
+  return rows;
+}
+
 function parsePersistedProfile(serialized: string): {
   profile: LocalPrototypeProfile;
-  skippedCampaignCount: number;
+  unreadableRows: string[];
 } {
   const candidate: unknown = JSON.parse(serialized);
   if (
@@ -392,9 +470,9 @@ function parsePersistedProfile(serialized: string): {
   }
 
   const campaigns: LocalCampaignRecord[] = [];
-  let skippedCampaignCount = 0;
+  const rejected = new Set<number>();
 
-  for (const rawCampaign of candidate.campaigns) {
+  for (const [index, rawCampaign] of candidate.campaigns.entries()) {
     try {
       if (
         !isRecord(rawCampaign) ||
@@ -431,7 +509,7 @@ function parsePersistedProfile(serialized: string): {
       });
     } catch (error) {
       if (error instanceof RuntimeCatalogueRequired) throw error;
-      skippedCampaignCount += 1;
+      rejected.add(index);
     }
   }
 
@@ -494,7 +572,7 @@ function parsePersistedProfile(serialized: string): {
       ...(Array.isArray(candidate.pendingUsageQuestions)
         ? { pendingUsageQuestions: parseQuestionUsageReceipts(candidate.pendingUsageQuestions) } : {}),
     },
-    skippedCampaignCount,
+    unreadableRows: rejected.size > 0 ? readUnreadableRows(serialized, rejected) : [],
   };
 }
 
@@ -552,15 +630,18 @@ export function loadPrototypeProfile(accountId: string | null = null): LoadedPro
     };
   }
 
+  const { storage } = storageResult;
+  const key = accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId);
+  let serializedProfile: string | null = null;
   try {
-    const serializedProfile = storageResult.storage.getItem(
-      accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId),
-    );
+    serializedProfile = storage.getItem(key);
     if (serializedProfile !== null) {
-      const { profile, skippedCampaignCount } =
-        parsePersistedProfile(serializedProfile);
+      const { profile, unreadableRows } = parsePersistedProfile(serializedProfile);
+      retainUnreadableRows(storage, key, unreadableRows);
+      const skippedCampaignCount = unreadableRows.length;
       return {
         profile,
+        ...(skippedCampaignCount > 0 ? { campaignReadNotice } : {}),
         notice:
           skippedCampaignCount === 0
             ? "Local campaigns restored."
@@ -570,6 +651,7 @@ export function loadPrototypeProfile(accountId: string | null = null): LoadedPro
       };
     }
 
+    unreadableProfiles.get(storage)?.delete(key);
     // Unowned prototype campaigns belong to no authenticated player. Preserve
     // them for the local fallback and the future explicit Beta 2 import.
     const legacySave = accountId === null
@@ -596,11 +678,17 @@ export function loadPrototypeProfile(accountId: string | null = null): LoadedPro
     };
   } catch (error) {
     if (error instanceof RuntimeCatalogueRequired) throw error;
-    const profile = createFreshProfile();
+    let storageNotice = "";
+    if (serializedProfile !== null) {
+      retainUnreadableRows(storage, key, null);
+      const failure = backupUnreadableProfile(storage, key, serializedProfile);
+      if (failure) storageNotice = ` ${describePrototypeStorageFailure(failure)}`;
+    }
     return {
-      profile,
+      profile: createFreshProfile(),
+      campaignReadNotice: campaignReadNotice + storageNotice,
       notice:
-        "The local campaign data was incompatible, so a new clinic was started. Existing browser data was left untouched.",
+        "The local campaign data was incompatible, so a new clinic was started. Existing browser data was left untouched." + storageNotice,
     };
   }
 }
@@ -620,6 +708,10 @@ export function savePrototypeProfileResult(
   if (!storageResult.ok) {
     return storageResult;
   }
+
+  const { storage } = storageResult;
+  const key = accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId);
+  const unreadableRows = unreadableProfiles.get(storage)?.get(key);
 
   let serialized: string;
   try {
@@ -647,7 +739,13 @@ export function savePrototypeProfileResult(
       ...(accountId !== null && profile.pendingUsageQuestions?.length
         ? { pendingUsageQuestions: parseQuestionUsageReceipts(profile.pendingUsageQuestions) } : {}),
     };
-    serialized = JSON.stringify(persistedProfile);
+    if (unreadableRows) {
+      const { campaigns, ...metadata } = persistedProfile;
+      const rows = [...campaigns.map(campaign => JSON.stringify(campaign)), ...unreadableRows];
+      serialized = JSON.stringify(metadata).slice(0, -1) + ',"campaigns":[' + rows.join(",") + "]}";
+    } else {
+      serialized = JSON.stringify(persistedProfile);
+    }
   } catch (error) {
     return {
       ok: false,
@@ -659,12 +757,22 @@ export function savePrototypeProfileResult(
   }
 
   try {
-    try { storageResult.storage.setItem(accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId), serialized); }
+    if (unreadableRows === null) {
+      // Check the current source before replacement. A prior backup failure
+      // can recover on a later save when space or access is available.
+      const unreadable = storage.getItem(key);
+      if (unreadable !== null) {
+        const failure = backupUnreadableProfile(storage, key, unreadable);
+        if (failure) return { ok: false, failure };
+      }
+    }
+    try { storage.setItem(key, serialized); }
     catch (error) {
       if (!isStorageQuotaError(error)) throw error;
-      if (!reclaimOptionalStorage(storageResult.storage)) throw error;
-      storageResult.storage.setItem(accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId), serialized);
+      if (!reclaimOptionalStorage(storage)) throw error;
+      storage.setItem(key, serialized);
     }
+    if (unreadableRows === null) unreadableProfiles.get(storage)?.delete(key);
     return { ok: true, profileCharacters: serialized.length };
   } catch (error) {
     return {
@@ -682,7 +790,9 @@ export function clearPrototypeCampaignStorage(accountId: string | null = null): 
   }
   let firstFailure: PrototypeStorageFailure | null = null;
   try {
-    storageResult.storage.removeItem(accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId));
+    const key = accountStorageKey(PROTOTYPE_PROFILE_KEY, accountId);
+    storageResult.storage.removeItem(key);
+    unreadableProfiles.get(storageResult.storage)?.delete(key);
   } catch (error) {
     firstFailure = storageFailure(error, "remove");
   }

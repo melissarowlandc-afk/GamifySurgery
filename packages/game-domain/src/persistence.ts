@@ -1415,10 +1415,20 @@ const RETAIL_OPERATION_STATUSES = new Set<RetailOperationState["status"]>(["walk
 
 function normalizeRetailOperations(candidate: unknown, facilityTick: number): RetailOperationState[] {
   if (!Array.isArray(candidate)) return [];
-  return candidate.flatMap((raw) => {
-    const giftCheckout = isRecord(raw) ? normalizeGiftCheckout(raw.giftCheckout, raw, facilityTick) : undefined;
-    if (isRecord(raw) && raw.roomUpgradeRevenue !== undefined) normalizeRoomUpgradeRevenueQuote(raw.roomUpgradeRevenue, raw.quoteGross);
-    if (!isRecord(raw) || typeof raw.id !== "string" || typeof raw.incomeLineId !== "string" || !getServiceIncomeLine(raw.incomeLineId)?.retail ||
+  return candidate.flatMap((operation) => {
+    if (!isRecord(operation)) return [];
+    let raw = operation;
+    // Older remodels carried the display location but left the completed Gift Shop cursor behind.
+    if (raw.giftCheckout !== undefined && raw.status === "completed" && isGridPoint(raw.location) &&
+      Array.isArray(raw.path) && typeof raw.pathIndex === "number" && Number.isSafeInteger(raw.pathIndex)) {
+      const cursor: unknown = raw.path[raw.pathIndex];
+      if (isGridPoint(cursor) && (cursor.x !== raw.location.x || cursor.y !== raw.location.y)) {
+        raw = { ...raw, location: cursor };
+      }
+    }
+    const giftCheckout = normalizeGiftCheckout(raw.giftCheckout, raw, facilityTick);
+    if (raw.roomUpgradeRevenue !== undefined) normalizeRoomUpgradeRevenueQuote(raw.roomUpgradeRevenue, raw.quoteGross);
+    if (typeof raw.id !== "string" || typeof raw.incomeLineId !== "string" || !getServiceIncomeLine(raw.incomeLineId)?.retail ||
       typeof raw.actorKind !== "string" || !RETAIL_ACTOR_KINDS.has(raw.actorKind as RetailActorKind) || typeof raw.actorId !== "string" ||
       typeof raw.displayName !== "string" || !isPixelAppearance(raw.appearance) || typeof raw.status !== "string" || !RETAIL_OPERATION_STATUSES.has(raw.status as RetailOperationState["status"]) ||
       typeof raw.createdAtFacilityTick !== "number" || !Number.isSafeInteger(raw.createdAtFacilityTick) || typeof raw.waitDeadlineFacilityTick !== "number" || !Number.isSafeInteger(raw.waitDeadlineFacilityTick) ||

@@ -28,6 +28,7 @@ import "./OpeningSequence.css";
 
 interface OpeningSequenceProps {
   profile: LocalPrototypeProfile;
+  campaignReadNotice?: string;
   campaignSeed?: string;
   initialStep?: "main" | "founder";
   initialGuidanceEnabled?: boolean;
@@ -54,6 +55,7 @@ function wrapIndex(index: number, length: number): number {
 
 export function OpeningSequence({
   profile,
+  campaignReadNotice,
   campaignSeed,
   initialStep = "main",
   initialGuidanceEnabled = true,
@@ -155,6 +157,7 @@ export function OpeningSequence({
           </div>
         </header>
         <h1>Clinic Campaigns</h1>
+        {campaignReadNotice ? <p role="status">{campaignReadNotice}</p> : null}
         {!campaignReady ? <p role="status">Getting ready to resume…</p> : null}
         <div className="prototype-main-actions">
           {resumableCampaigns.length === 1 ? (

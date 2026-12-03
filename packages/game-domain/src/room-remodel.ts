@@ -31,6 +31,7 @@ export function remodelFounderReturnPath(state: GameState, context: DomainContex
 const same = (a: GridPoint, b: GridPoint) => a.x === b.x && a.y === b.y;
 const changed = (room: PlacedRoom, step: RoomRemodelStep) => room.x !== step.x || room.y !== step.y || room.orientation !== step.orientation;
 const finished = (status: string) => status === "completed" || status === "cancelled";
+const retailFinished = (status: string) => finished(status) || status === "abandoned";
 function inside(point: GridPoint | null | undefined, room: PlacedRoom, context: DomainContext): boolean {
   const definition = getRoomDefinition(room.roomDefinitionId, context);
   if (!point || !definition) return false;
@@ -275,6 +276,11 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
   for (const row of state.retailOperations) {
     row.location = carry(row.location);
     if (row.returnLocation) row.returnLocation = carry(row.returnLocation);
+    if (retailFinished(row.status)) {
+      // Finished visits keep their recorded path length and cursor index.
+      const cursor = row.path[row.pathIndex];
+      if (cursor && !same(cursor, row.location)) row.path[row.pathIndex] = { ...row.location };
+    }
   }
   for (const family of Object.values(state.pediatricFamilies ?? {})) {
     if (family.reservation) {
@@ -315,7 +321,7 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
   for (const row of state.retailExternalActors) if (row.lifecycle !== "departed" && !repair(row, oldActors.get(row.id) ?? null)) {
     row.path = []; row.pathIndex = 0; row.movementWaitReason = "Waiting for a reachable door.";
   }
-  for (const row of state.retailOperations) if (!["completed", "cancelled", "abandoned"].includes(row.status) && !repair(row, oldRetail.get(row.id) ?? null)) {
+  for (const row of state.retailOperations) if (!retailFinished(row.status) && !repair(row, oldRetail.get(row.id) ?? null)) {
     row.path = []; row.pathIndex = 0; row.resourceWaitReason = "Waiting for a reachable door.";
     cancelRetailTripsForActor(state, row.actorKind, row.actorId, row.resourceWaitReason);
   }
