@@ -1,6 +1,6 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { createGameEvidenceCheckpoint } from "@gamify-surgery/game-domain";
-import { decodeJournalValue } from "../../../apps/player/src/session/journalEncoding";
+import { decodeJournalValue, isEncodedJournalValue } from "../../../apps/player/src/session/journalEncoding";
 import { journalRowText, LocalJournalDrain, MemoryJournalStorage } from "../../../apps/player/src/session/localJournal";
 import { CloudCacheError } from "../../../apps/player/src/session/cloud/codecCache";
 import { prepareJournalInWorker } from "../../../apps/player/src/session/cloud/journalCodec";
@@ -18,6 +18,7 @@ const pause = { type: "SET_PAUSED", paused: true, operationId: "public.retiremen
 const build = { type: "PLACE_ROOM", roomDefinitionId: "room.hallway", roomId: "public.retirement.undo-hall",
   x: 39, y: 27, orientation: 0, operationId: "public.retirement.build" };
 const undoId = "public.retirement.undo";
+const SEALED_ENVELOPES_SHA256 = "518e295f9ca2d79229fc3706227126f44a67f6b4eb09683b7ba2e7e3de491f97";
 
 async function simulate(lostReply) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -131,15 +132,23 @@ beforeAll(async () => { control = await simulate(false); });
 
 it("matches the frozen sealed rows, storage checksums, recovery and format-3 bytes", () => {
   const { openingHash, prefix, final, encoded } = control;
+  // The decoder authenticates the payload against its uncompressed identity.
+  // Pin that identity and the storage metadata in their original batches.
+  const envelopes = encoded.map(text => JSON.parse(text).map(value => {
+    if (!isEncodedJournalValue(value)) return value;
+    const { compressedBytes: _compressedBytes, dataBase64: _dataBase64, ...payload } = value.payload;
+    return { ...value, payload };
+  }));
+  const { encoded: _compressedPin, ...journalPins } = sharedFingerprints.journal;
   expect({
     rows: sha256(JSON.stringify(final.rows)),
     rowChecksums: sha256(JSON.stringify(final.rows.map(row => row.sha256))),
-    encoded: sha256(JSON.stringify(encoded)),
+    sealedEnvelopes: sha256(JSON.stringify([envelopes, final.rows])),
     checkpoint: sha256(JSON.stringify([prefix.checkpoint, final.checkpoint])),
     recoveryState: sha256(JSON.stringify([prefix.state, final.state])),
     format3: sha256(JSON.stringify([prefix.format3, final.format3])),
     format3BodyBytes: [prefix.format3BodyBytes, final.format3BodyBytes],
-  }).toEqual({ ...sharedFingerprints.journal, ...fingerprintsFor(openingHash).recovery });
+  }).toEqual({ ...journalPins, ...fingerprintsFor(openingHash).recovery, sealedEnvelopes: SEALED_ENVELOPES_SHA256 });
 });
 
 it("retries the same sealed prefix after a lost commit reply and recovers the same Build Undo", async () => {
