@@ -24,6 +24,7 @@ import {
   isRoomAvailableForNewFacilityWork,
   isRoomOperationalForFacilityWork,
 } from "./selectors";
+import { settledStateQuery, withSettledStateQueries } from "./settledStateQueries";
 import { getRoomCareAnchor, getRoomCareStations, getRoomNavigationAnchor, getRoomWaitingAnchors, getRotatedFootprint } from "./spatial";
 import { deterministicInteger, RANDOM_STREAMS } from "./randomness";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
@@ -526,48 +527,39 @@ export function getRemoteWorkQueueAvailability(
   };
 }
 
+const scheduledEndoscopyCapacityQuery = Symbol("scheduled-endoscopy-capacity");
+// Functional capacity already proves these gates even while staff are busy.
+const SCHEDULED_ENDOSCOPY_CAPABILITY_IDS = new Set([
+  "capability.endoscopy",
+  "capability.periop_recovery",
+]);
+const SCHEDULED_AMBULATORY_CAPABILITY_IDS = new Set([
+  "capability.ambulatory_or",
+  "capability.periop_recovery",
+  "capability.staff.or_nurse",
+]);
+
 function scheduledLineCapacity(
   state: GameState,
   line: ServiceIncomeLine,
   context: DomainContext,
 ): number {
-  if (isScheduledEndoscopyLine(line)) {
-    if (!line.operation || state.facilityLevel < line.minimumFacilityLevel) return 0;
-    const functionalCapacity = getFunctionalScheduledEndoscopyCapacity(state, context);
-    if (functionalCapacity <= 0) return 0;
-    // The functional-capacity helper explicitly proves the two shared
-    // Endoscopy capabilities without depending on employees' temporary
-    // physical positions. Preserve any future line-specific capability gate.
-    const sharedCapabilityIds = new Set([
-      "capability.endoscopy",
-      "capability.periop_recovery",
-    ]);
-    const installedCapabilities = getCurrentCapabilities(state, context);
-    return line.requiredCapabilityIds
-      .filter((capabilityId) => !sharedCapabilityIds.has(capabilityId))
-      .every((capabilityId) => installedCapabilities.has(capabilityId))
-      ? functionalCapacity
-      : 0;
+  const endoscopy = isScheduledEndoscopyLine(line);
+  if (!endoscopy && !isScheduledAmbulatoryOperationLine(line)) {
+    return installedAndOperational(state, line, context) ? 1 : 0;
   }
-  if (isScheduledAmbulatoryOperationLine(line)) {
-    if (!line.operation || state.facilityLevel < line.minimumFacilityLevel) return 0;
-    const functionalCapacity = getFunctionalScheduledAmbulatoryOperationCapacity(state, context);
-    if (functionalCapacity <= 0) return 0;
-    const sharedCapabilityIds = new Set([
-      "capability.ambulatory_or",
-      "capability.periop_recovery",
-      // Installed OR-nurse capacity is already proved above. A nurse walking
-      // or on another task must queue the visit, not erase its arrival clock.
-      "capability.staff.or_nurse",
-    ]);
-    const installedCapabilities = getCurrentCapabilities(state, context);
-    return line.requiredCapabilityIds
-      .filter((capabilityId) => !sharedCapabilityIds.has(capabilityId))
-      .every((capabilityId) => installedCapabilities.has(capabilityId))
-      ? functionalCapacity
-      : 0;
-  }
-  return installedAndOperational(state, line, context) ? 1 : 0;
+  if (state.facilityLevel < line.minimumFacilityLevel) return 0;
+  const functionalCapacity = endoscopy
+    ? settledStateQuery(state, context, scheduledEndoscopyCapacityQuery, null,
+      () => getFunctionalScheduledEndoscopyCapacity(state, context))
+    : getFunctionalScheduledAmbulatoryOperationCapacity(state, context);
+  if (functionalCapacity <= 0) return 0;
+
+  const sharedCapabilityIds = endoscopy ? SCHEDULED_ENDOSCOPY_CAPABILITY_IDS : SCHEDULED_AMBULATORY_CAPABILITY_IDS;
+  let installedCapabilities: Set<string> | undefined;
+  return line.requiredCapabilityIds.every((capabilityId) =>
+    sharedCapabilityIds.has(capabilityId) || (installedCapabilities ??= getCurrentCapabilities(state, context)).has(capabilityId),
+  ) ? functionalCapacity : 0;
 }
 
 export function getCapacityScaledArrivalCadenceMinutes(
@@ -2628,34 +2620,55 @@ function scheduleAppAppointments(state: GameState, context: DomainContext): void
 
 function scheduleArrivals(state: GameState, context: DomainContext): void {
   scheduleAppAppointments(state, context);
-  const dueLines: Array<{ line: ServiceIncomeLine; capacity: number; cadence: number }> = [];
-  for (const line of SERVICE_INCOME_CATALOG) {
-    if (APP_APPOINTMENT_INCOME_LINE_IDS.includes(line.id)) continue;
-    const baseCadence = line.operation?.visitorMode === "scheduled" ? line.operation.arrivalCadenceMinutes : null;
-    const capacity = baseCadence ? scheduledLineCapacity(state, line, context) : 0;
-    if (!baseCadence || !state.serviceAppointmentsEnabled || capacity <= 0) {
-      delete state.nextServiceAppointmentTicks[line.id];
-      continue;
+  const nextTicks = state.nextServiceAppointmentTicks;
+  if (!state.serviceAppointmentsEnabled) {
+    for (const line of SERVICE_INCOME_CATALOG) {
+      if (!APP_APPOINTMENT_INCOME_LINE_IDS.includes(line.id)) delete nextTicks[line.id];
     }
-    const cadence = scheduledCadenceMinutes(line, capacity);
-    const lastArrival = state.lastServiceAppointmentTicks[line.id];
-    if (lastArrival !== undefined) {
-      state.nextServiceAppointmentTicks[line.id] = lastArrival + cadence;
-    } else if (
-      isCapacityScaledScheduledLine(line) &&
-      (state.nextServiceAppointmentTicks[line.id] ?? Number.MAX_SAFE_INTEGER) >
-        state.facilityTick + cadence
-    ) {
-      // Old saves can carry a longer first procedure appointment. Clamp only
-      // future timers to the current staffed-room cadence without delaying
-      // an appointment that is already sooner.
-      state.nextServiceAppointmentTicks[line.id] = state.facilityTick + cadence;
-    }
-    const due = state.nextServiceAppointmentTicks[line.id];
-    if (due === undefined) { state.nextServiceAppointmentTicks[line.id] = state.facilityTick + cadence; continue; }
-    if (due > state.facilityTick) continue;
-    dueLines.push({ line, capacity, cadence });
+    return;
   }
+
+  const dueLines: Array<{ line: ServiceIncomeLine; capacity: number; cadence: number }> = [];
+  const clockUpdates: Array<[lineId: string, due: number | undefined]> = [];
+  // Collect clock edits while the installed-room and staffing inputs are settled.
+  withSettledStateQueries(state, () => {
+    for (const line of SERVICE_INCOME_CATALOG) {
+      if (APP_APPOINTMENT_INCOME_LINE_IDS.includes(line.id)) continue;
+      const baseCadence = line.operation?.visitorMode === "scheduled" ? line.operation.arrivalCadenceMinutes : null;
+      const capacity = baseCadence ? scheduledLineCapacity(state, line, context) : 0;
+      if (!baseCadence || capacity <= 0) {
+        if (Object.hasOwn(nextTicks, line.id)) clockUpdates.push([line.id, undefined]);
+        continue;
+      }
+      const cadence = scheduledCadenceMinutes(line, capacity);
+      const lastArrival = state.lastServiceAppointmentTicks[line.id];
+      const previousDue = nextTicks[line.id];
+      let due = previousDue;
+      if (lastArrival !== undefined) {
+        due = lastArrival + cadence;
+      } else if (
+        isCapacityScaledScheduledLine(line) &&
+        (previousDue ?? Number.MAX_SAFE_INTEGER) > state.facilityTick + cadence
+      ) {
+        // Old saves can carry a longer first procedure appointment. Clamp only
+        // future timers to the current staffed-room cadence without delaying
+        // an appointment that is already sooner.
+        due = state.facilityTick + cadence;
+      }
+      if (due === undefined) {
+        clockUpdates.push([line.id, state.facilityTick + cadence]);
+        continue;
+      }
+      if (due !== previousDue) clockUpdates.push([line.id, due]);
+      if (due > state.facilityTick) continue;
+      dueLines.push({ line, capacity, cadence });
+    }
+  });
+  for (const [lineId, due] of clockUpdates) {
+    if (due === undefined) delete nextTicks[lineId];
+    else nextTicks[lineId] = due;
+  }
+  if (dueLines.length === 0) return;
   const globalSpacingBlocked = state.lastServiceAppointmentArrivalTick !== null &&
     state.facilityTick - state.lastServiceAppointmentArrivalTick < GLOBAL_ARRIVAL_SPACING_MINUTES;
   const eligibleDueLines = globalSpacingBlocked
