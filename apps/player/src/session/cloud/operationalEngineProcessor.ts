@@ -92,7 +92,6 @@ export class OperationalEngineProcessor {
       progress?.("diff");
       const patch = result.replayed ? undefined : operationalStatePatch(this.visible, result.state);
       const delta = result.replayed ? null : gameEvidenceDelta(before, result.checkpoint);
-      const snapshotPatch = result.replayed ? undefined : operationalStatePatch(before.snapshot, result.checkpoint.snapshot);
       const diffMs = performance.now() - diffStarted, baseVersion = this.version;
       stage = "projection";
       progress?.("projection");
@@ -102,8 +101,14 @@ export class OperationalEngineProcessor {
       stage = "publication";
       const visible = result.replayed ? this.visible : freezeOperationalSnapshot(result.state), version = this.version + 1;
       const reply: OperationalEngineReply = { id: request.id, kind: "applied", baseVersion, version, head: result.checkpoint.snapshot.head,
-        replayed: result.replayed, ...(patch ? { patch } : {}), ...(snapshotPatch ? { snapshotPatch } : {}), delta, computeMs, diffMs,
+        replayed: result.replayed, ...(patch ? { patch } : {}), delta, computeMs, diffMs,
         ...(projection ? { projection: projection.reply } : {}) };
+      if (!result.replayed) {
+        // Direct processor diagnostics can inspect the exact cumulative diff.
+        // Structured clone carries enumerable fields only, so sending a reply never reads it.
+        const previous = before.snapshot, next = result.checkpoint.snapshot;
+        Object.defineProperty(reply, "snapshotPatch", { get: () => operationalStatePatch(previous, next) });
+      }
       progress?.("publish");
       if (delta) {
         this.journalDeltas.set(version, delta);

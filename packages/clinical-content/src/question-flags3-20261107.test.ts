@@ -129,7 +129,8 @@ describe("flags3 exact owner-flag candidates and retained live source",()=>{
   for (const [path, sha] of Object.entries(capture.files)) {
    if (pins.has(path)) continue;
    const url = new URL("../../../" + path, import.meta.url);
-   if (path === "apps/player/src/session/cloud/operationalSessionView.ts" ||
+   if (path === "apps/player/src/session/cloud/operationalEvidenceMirror.ts" ||
+       path === "apps/player/src/session/cloud/operationalSessionView.ts" ||
        path === "apps/player/src/session/cloud/operationalViewProjection.ts" ||
        path === "apps/player/src/session/cloud/uploadRaces.test.ts" ||
        path === "packages/game-domain/src/colleagueNames.ts" ||

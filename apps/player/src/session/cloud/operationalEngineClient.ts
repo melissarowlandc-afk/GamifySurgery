@@ -169,7 +169,6 @@ export class OperationalEngineClient {
     return this.enqueue(async () => {
       const reply = await this.request({ kind: "checkpoint", expectedVersion: this.version }, this.timeoutMs, true);
       if (!("kind" in reply) || reply.kind !== "checkpoint" || reply.version !== this.version) throw new OperationalEngineFailure("engine-checkpoint");
-      this.mirror = OperationalEvidenceMirror.create(reply.checkpoint, true);
       return reply.checkpoint;
     });
   }
@@ -181,7 +180,6 @@ export class OperationalEngineClient {
     return this.enqueue(async () => {
       const reply = await this.request({ kind: "compact", expectedVersion: this.version }, this.timeoutMs, true);
       if (!("kind" in reply) || reply.kind !== "compacted") throw new OperationalEngineFailure("engine-compaction");
-      this.mirror = OperationalEvidenceMirror.create(reply.checkpoint, true);
       return reply.checkpoint;
     });
   }
@@ -276,6 +274,7 @@ export class OperationalEngineClient {
             reply.checkpoint.snapshot?.campaignId !== this.current.campaignId || !headShape(reply.checkpoint.snapshot?.head) ||
             !sameHead(reply.checkpoint.snapshot.head, this.head) || reply.checkpoint.evidence?.records?.length !== this.records)
           throw new OperationalEngineFailure("engine-checkpoint");
+        this.mirror = OperationalEvidenceMirror.create(reply.checkpoint, true);
         waiting.resolve(reply); return;
       }
       if (waiting.request.kind === "compact") {
@@ -283,6 +282,7 @@ export class OperationalEngineClient {
             reply.checkpoint?.snapshot?.campaignId !== this.current.campaignId || !headShape(reply.checkpoint.snapshot.head) ||
             reply.checkpoint.snapshot.head.sequence !== 0 || reply.checkpoint.snapshot.head.transitionId !== null || !Array.isArray(reply.checkpoint.evidence?.records))
           throw new OperationalEngineFailure("engine-compaction");
+        this.mirror = OperationalEvidenceMirror.create(reply.checkpoint, true);
         this.version = reply.version; this.head = freeze({ ...reply.checkpoint.snapshot.head }); this.records = reply.checkpoint.evidence.records.length;
         waiting.resolve(reply); return;
       }
@@ -305,7 +305,7 @@ export class OperationalEngineClient {
       if (!state || state.campaignId !== this.current.campaignId || state.schemaVersion !== this.current.schemaVersion) throw new OperationalEngineFailure("engine-state");
       const view = this.readProjection(reply.projection, waiting.request.projection);
       const viewPatchMs = performance.now() - viewStarted, freezeStarted = performance.now();
-      const mirror = reply.replayed ? this.mirror : this.mirror.advance(reply.snapshotPatch, freeze(reply.delta!));
+      const mirror = reply.replayed ? this.mirror : this.mirror.advanceFromState(state, freeze(reply.delta!));
       const recoveryMs = performance.now() - freezeStarted, stateFreezeStarted = performance.now();
       this.current = freeze(state); this.version = reply.version; this.head = freeze({ ...reply.head }); this.records += added;
       this.currentView = view;

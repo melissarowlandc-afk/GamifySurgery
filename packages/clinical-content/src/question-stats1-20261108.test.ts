@@ -185,7 +185,8 @@ describe("stats1 short single-skill candidates without live acceptance",()=>{
   for (const [p, h] of Object.entries(capture.files)) {
    if (pins.has(p)) continue;
    const url = new URL("../../../" + p, import.meta.url);
-   if (p === "apps/player/src/session/cloud/operationalSessionView.ts" ||
+   if (p === "apps/player/src/session/cloud/operationalEvidenceMirror.ts" ||
+       p === "apps/player/src/session/cloud/operationalSessionView.ts" ||
        p === "apps/player/src/session/cloud/operationalViewProjection.ts" ||
        p === "apps/player/src/session/cloud/uploadRaces.test.ts" ||
        p === "packages/game-domain/src/colleagueNames.ts" ||

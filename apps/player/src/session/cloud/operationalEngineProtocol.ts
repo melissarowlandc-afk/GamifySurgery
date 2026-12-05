@@ -22,7 +22,9 @@ export type OperationalEngineRequest = { id: number } & (
 export type OperationalEngineReply =
   | { id: number; kind: "initialized"; version: number; head: GameEvidenceCheckpoint["snapshot"]["head"]; projection?: OperationalViewReply }
   | { id: number; kind: "applied"; baseVersion: number; version: number; head: GameEvidenceCheckpoint["snapshot"]["head"];
-      replayed: boolean; patch?: OperationalStatePatch; snapshotPatch?: OperationalStatePatch; delta: GameEvidenceDelta | null; computeMs: number; diffMs: number; projection?: OperationalViewReply }
+      replayed: boolean; patch?: OperationalStatePatch; delta: GameEvidenceDelta | null; computeMs: number; diffMs: number; projection?: OperationalViewReply;
+      /** Direct processor inspection. The non-enumerable accessor is omitted by worker transport. */
+      readonly snapshotPatch?: OperationalStatePatch }
   | { id: number; kind: "projected"; version: number; projection: OperationalViewReply }
   | { id: number; kind: "checkpoint"; version: number; checkpoint: GameEvidenceCheckpoint }
   | { id: number; kind: "compacted"; baseVersion: number; version: number; checkpoint: GameEvidenceCheckpoint }

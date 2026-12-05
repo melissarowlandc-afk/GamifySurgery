@@ -151,6 +151,17 @@ export function gameEvidenceOperationalSnapshot(base: GameEvidenceCheckpoint, pr
     head, patches: evidencePatches(base.evidence.baseline.source, projected) };
 }
 
+/** Reconstruct the snapshot of a published state from its existing evidence.
+ * Recovery performs the same projection as admission without adding facts. */
+export function gameEvidenceSnapshotPatches(state: GameState, archive: GameEvidenceArchive): readonly EvidencePatch[] {
+  if (state.campaignId !== archive.campaignId) throw new GameEvidenceError("campaign-identity");
+  const builder = new EvidenceBuilder();
+  builder.index = archiveIndex(archive);
+  const projected = builder.project(normalizeEvidence(state) as unknown as EvidenceObject);
+  if (builder.added.length) throw new GameEvidenceError("missing-evidence");
+  return freezeEvidence(evidencePatches(archive.baseline.source, projected));
+}
+
 export function gameEvidenceDelta(before: GameEvidenceCheckpoint, after: GameEvidenceCheckpoint): GameEvidenceDelta {
   const prior = runtimeFor(before), next = runtimeFor(after);
   const chunks: (readonly GameEvidenceRecord[])[] = [];

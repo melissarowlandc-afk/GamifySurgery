@@ -1,41 +1,73 @@
-import type { GameEvidenceCheckpoint,GameEvidenceDelta } from "@gamify-surgery/game-domain";
-import { applyOperationalStatePatch,type OperationalStatePatch } from "./operationalStatePatch";
+import { gameEvidenceSnapshotPatches, type GameEvidenceCheckpoint, type GameEvidenceDelta, type GameState } from "@gamify-surgery/game-domain";
+import { applyOperationalStatePatch, type OperationalStatePatch } from "./operationalStatePatch";
 import { freezeOperationalValue as freeze } from "./operationalFreeze";
 
-type Snapshot=GameEvidenceCheckpoint["snapshot"];
-type RecordRow=GameEvidenceCheckpoint["evidence"]["records"][number];
-type Log={parent:Log|null;added:readonly RecordRow[];length:number;flat?:readonly RecordRow[]};
-const materialize=(log:Log):readonly RecordRow[]=>{
-  if(log.flat)return log.flat;
-  const chunks:(readonly RecordRow[])[]=[];let cursor:Log|null=log;
-  while(cursor&&!cursor.flat){chunks.push(cursor.added);cursor=cursor.parent;}
-  const rows:RecordRow[]=[...(cursor?.flat??[])];
-  for(let i=chunks.length-1;i>=0;i--)for(const row of chunks[i]!)rows.push(row);
-  log.flat=Object.freeze(rows);return log.flat;
-};
+type Snapshot = GameEvidenceCheckpoint["snapshot"];
+type Archive = GameEvidenceCheckpoint["evidence"];
+type RecordRow = Archive["records"][number];
+type Log = { parent: Log | null; added: readonly RecordRow[]; length: number; flat?: readonly RecordRow[] };
 
-/** Exact private recovery checkpoint. Snapshot changes use structural sharing;
- * archive records append in O(1) chunks. The full record array is materialized
- * only at an explicit recovery/export/checkpoint boundary, never on a tick.
- */
+function materialize(log: Log): readonly RecordRow[] {
+  if (log.flat) return log.flat;
+  const chunks: (readonly RecordRow[])[] = [];
+  let cursor: Log | null = log;
+  while (cursor && !cursor.flat) {
+    chunks.push(cursor.added);
+    cursor = cursor.parent;
+  }
+  const rows: RecordRow[] = [...(cursor?.flat ?? [])];
+  for (let i = chunks.length - 1; i >= 0; i--) for (const row of chunks[i]!) rows.push(row);
+  log.flat = Object.freeze(rows);
+  return log.flat;
+}
+
+/** Each published prefix shares the visible state and owns only its new evidence
+ * records. Reading the checkpoint token or its head keeps both arrays lazy. */
 export class OperationalEvidenceMirror {
-  private constructor(private readonly snapshot:Snapshot,private readonly descriptors:PropertyDescriptorMap,private readonly log:Log){}
-  static create(checkpoint:GameEvidenceCheckpoint,owned=false):OperationalEvidenceMirror{
-    const copy=freeze(owned?checkpoint:structuredClone(checkpoint)),records=copy.evidence.records;
-    return new OperationalEvidenceMirror(copy.snapshot,Object.getOwnPropertyDescriptors(copy.evidence),{parent:null,added:records,length:records.length,flat:records});
+  private constructor(readonly checkpoint: GameEvidenceCheckpoint, private readonly log: Log) {}
+
+  static create(checkpoint: GameEvidenceCheckpoint, owned = false): OperationalEvidenceMirror {
+    const copy = freeze(owned ? checkpoint : structuredClone(checkpoint)), records = copy.evidence.records;
+    return new OperationalEvidenceMirror(copy, { parent: null, added: records, length: records.length, flat: records });
   }
-  advance(patch:OperationalStatePatch|undefined,delta:GameEvidenceDelta):OperationalEvidenceMirror{
-    if(delta.fromSequence!==this.snapshot.head.sequence||delta.fromRecord!==this.log.length)throw Error("Recovery mirror prefix mismatch");
-    const snapshot=applyOperationalStatePatch(this.snapshot,patch,true);
-    if(!Array.isArray(snapshot.patches)||snapshot.campaignId!==this.snapshot.campaignId||snapshot.gameSchemaVersion!==this.snapshot.gameSchemaVersion||
-      snapshot.version!==this.snapshot.version||snapshot.head.sequence!==delta.head.sequence||snapshot.head.transitionId!==delta.head.transitionId)
+
+  advanceFromState(state: GameState, delta: GameEvidenceDelta): OperationalEvidenceMirror {
+    const { version, campaignId, gameSchemaVersion } = this.checkpoint.snapshot;
+    if (state.campaignId !== campaignId || state.schemaVersion !== gameSchemaVersion) throw Error("Recovery mirror state mismatch");
+    const log = this.append(delta), evidence = this.archive(log);
+    let publishedState: GameState | undefined = state;
+    let patches: Snapshot["patches"] | undefined;
+    const snapshot = Object.freeze({ version, campaignId, gameSchemaVersion,
+      get patches() {
+        if (publishedState) {
+          patches = gameEvidenceSnapshotPatches(publishedState, evidence);
+          publishedState = undefined;
+        }
+        return patches!;
+      },
+      head: delta.head });
+    return new OperationalEvidenceMirror(Object.freeze({ snapshot, evidence }), log);
+  }
+
+  /** Consume an explicitly inspected processor snapshot diff. */
+  advance(patch: OperationalStatePatch | undefined, delta: GameEvidenceDelta): OperationalEvidenceMirror {
+    const log = this.append(delta), previous = this.checkpoint.snapshot;
+    const snapshot = applyOperationalStatePatch(previous, patch, true);
+    if (!Array.isArray(snapshot.patches) || snapshot.campaignId !== previous.campaignId || snapshot.gameSchemaVersion !== previous.gameSchemaVersion ||
+        snapshot.version !== previous.version || snapshot.head.sequence !== delta.head.sequence || snapshot.head.transitionId !== delta.head.transitionId)
       throw Error("Recovery mirror snapshot mismatch");
-    const records=freeze(delta.records);
-    return new OperationalEvidenceMirror(snapshot,this.descriptors,{parent:this.log,added:records,length:this.log.length+records.length});
+    return new OperationalEvidenceMirror(Object.freeze({ snapshot, evidence: this.archive(log) }), log);
   }
-  get checkpoint():GameEvidenceCheckpoint{
-    const log=this.log,descriptors={...this.descriptors,records:{enumerable:true,configurable:false,get:()=>materialize(log)}};
-    const evidence=Object.freeze(Object.defineProperties({},descriptors)) as GameEvidenceCheckpoint["evidence"];
-    return Object.freeze({snapshot:this.snapshot,evidence});
+
+  private append(delta: GameEvidenceDelta): Log {
+    if (delta.fromSequence !== this.checkpoint.snapshot.head.sequence || delta.fromRecord !== this.log.length)
+      throw Error("Recovery mirror prefix mismatch");
+    const records = freeze(delta.records);
+    return { parent: this.log, added: records, length: this.log.length + records.length };
+  }
+
+  private archive(log: Log): Archive {
+    const { version, campaignId, baseline } = this.checkpoint.evidence;
+    return Object.freeze({ version, campaignId, baseline, get records() { return materialize(log); } });
   }
 }
