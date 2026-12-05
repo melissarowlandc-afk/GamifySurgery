@@ -19,6 +19,7 @@ import { getDiagnosticOrderPlans } from "./diagnostic-timing";
 import { getEmployeeTrainingQuote, getEmployeeTrainingRole } from "./employee-training";
 import { getEffectiveEmployeeMorale } from "./staff";
 import { getAvailableEmployeeHomeRoom, getRoomStaffCapacity } from "./room-capacity";
+import { getScopedGuidanceAppCapacity, swapGuidanceAppCapacityScope } from "./room-staff-capacity";
 import { getRoomCareStations, getRoomWaitingAnchors, getRoomNavigationAnchor, getRotatedFootprint } from "./spatial";
 import { findCareAwareFacilityPath } from "./care-room-access";
 import { hasAutoTrashCoverage, hasAutoWaterCoverage, getWaterCoolerApproachLocation } from "./facility-automation";
@@ -26,7 +27,7 @@ import { patientDepartureRiskIsActive, upcomingOperatingPostingIsUnderfunded } f
 import { getRoutinePatientAvailability } from "./routine-patient-availability";
 import { getFunctionalScheduledEndoscopyCapacity, getFunctionalScheduledAmbulatoryOperationCapacity } from "./service-operations";
 import { progressionMetricGuidance, progressionRemedyHasLiveCondition } from "./guidance-progression";
-import type { DomainContext, GameState, EmployeeState, DiagnosticResourceRequirement, DiagnosticOrderPhase, PlacedRoom } from "./types";
+import type { DomainContext, GameState, EmployeeState, DiagnosticResourceRequirement, DiagnosticOrderPhase, DoorState, PlacedRoom } from "./types";
 import type { GuidanceTipAction, GuidanceTipCandidate, GuidanceTipsState } from "./guidance-tip-types";
 import { guidanceTopicsForTip, recordGuidanceTopicExposure } from "./guidance-topics";
 import { staffStillEligibleEntries } from "./characterStillCatalog";
@@ -116,11 +117,16 @@ function accessRemedy(state: GameState, room: PlacedRoom, context: DomainContext
     rootKey: `room:${room.id}`, lastFixTick: latestEvent(state, ["room_placed", "room_moved", "room_rotated", "door_placed", "door_removed"], room.id) };
 }
 
+function guidanceStaffCapacity(state: GameState, roleId: string) {
+  const shared = roleId === "staff.app" ? getScopedGuidanceAppCapacity(state) : undefined;
+  return shared ?? getRoomStaffCapacity(state, roleId);
+}
+
 function hireRemedy(state: GameState, roleId: string, context: DomainContext, optional = false, capacity = false): Remedy | null {
   const role = getStaffRoleDefinition(roleId, context);
   const employed = state.employees.filter((employee) => employee.staffRoleDefinitionId === roleId);
   if (!role || role.unlockFacilityLevel > state.facilityLevel || state.cash < role.hiringCost ||
-    employed.length >= role.maximumEmployees || employed.length >= getRoomStaffCapacity(state, roleId).capacity ||
+    employed.length >= role.maximumEmployees || employed.length >= guidanceStaffCapacity(state, roleId).capacity ||
     !capacity && employed.length > 0 || optional && !optionalPurchaseAllowed(state, role.hiringCost, context)) return null;
   const home = getAvailableEmployeeHomeRoom(state, roleId);
   if (!home || !isRoomOperationalForFacilityWork(state, home.id, context)) return null;
@@ -183,6 +189,15 @@ function demand(state: GameState) {
 /** Pure catalog predicates. Delivery clocks are handled separately below. */
 export function evaluateGuidanceTipCandidates(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT,
   asOfRealMs = state.createdAtRealMs + state.facilityTick * 60_000): GuidanceTipCandidate[] {
+  const previous = swapGuidanceAppCapacityScope({ state });
+  try {
+    return projectGuidanceTipCandidates(state, context, asOfRealMs);
+  } finally {
+    swapGuidanceAppCapacityScope(previous);
+  }
+}
+
+function projectGuidanceTipCandidates(state: GameState, context: DomainContext, asOfRealMs: number): GuidanceTipCandidate[] {
   return withSettledStateQueries(state, () => evaluateSettledGuidanceTipCandidates(state, context, asOfRealMs));
 }
 function evaluateSettledGuidanceTipCandidates(state: GameState, context: DomainContext,
@@ -300,18 +315,21 @@ function evaluateSettledGuidanceTipCandidates(state: GameState, context: DomainC
     const role = getStaffRoleDefinition(employee.staffRoleDefinitionId, context);
     if (!role) continue;
     const salary = Math.min(role.maximumSalaryPerExpenseInterval, employee.salaryPerExpenseInterval + role.salaryAdjustmentStep);
-    if (getEmployeeEffectiveMorale(state, employee) <= context.balanceRelease.patientSatisfaction.unhappyStaffMoraleThreshold && salary > employee.salaryPerExpenseInterval &&
+    const morale = getEmployeeEffectiveMorale(state, employee);
+    if (morale <= context.balanceRelease.patientSatisfaction.unhappyStaffMoraleThreshold && salary > employee.salaryPerExpenseInterval &&
       getEffectiveEmployeeMorale({ ...employee, salaryPerExpenseInterval: salary }, context) > employee.morale &&
       state.cash >= context.balanceRelease.emergencyGlp1.lowCashAlertThreshold &&
       !upcomingOperatingPostingIsUnderfunded({ ...state, employees: state.employees.map((other) => other.id === employee.id ? { ...other, salaryPerExpenseInterval: salary } : other) }, context)) {
       add("tip.staff.salary", employee.id, simple({ kind: "raise_salary", employeeId: employee.id, salary, fromSalary: employee.salaryPerExpenseInterval }, `Raise ${employee.displayName} to ${money(salary)}/hour`, `employee:${employee.id}`),
         { speaker: employee.displayName, values: { name: employee.displayName }, priority: 1, optional: true, lastFixTick: employeeWelfareFix(state, employee, context) });
     }
-    const reachable = [{ x: employee.location.x - 1, y: employee.location.y }, { x: employee.location.x + 1, y: employee.location.y },
-      { x: employee.location.x, y: employee.location.y - 1 }, { x: employee.location.x, y: employee.location.y + 1 }].some((point) =>
-      findCareAwareFacilityPath(state, context, state.environment.founderLocation, point, new Set(employee.homeRoomInstanceId ? [employee.homeRoomInstanceId] : [])).length > 0);
-    if (getEmployeeEffectiveMorale(state, employee) < context.balanceRelease.patientSatisfaction.happyStaffMoraleThreshold && !employee.training && !employee.facilityTask &&
-      (employee.lastPraisedAtFacilityTick === null || state.facilityTick - employee.lastPraisedAtFacilityTick >= context.balanceRelease.environment.praiseCooldownMinutes) && guidanceFounderIsFree(state) && reachable) {
+    if (morale < context.balanceRelease.patientSatisfaction.happyStaffMoraleThreshold && !employee.training && !employee.facilityTask &&
+      (employee.lastPraisedAtFacilityTick === null || state.facilityTick - employee.lastPraisedAtFacilityTick >= context.balanceRelease.environment.praiseCooldownMinutes) && guidanceFounderIsFree(state)) {
+      const { x, y } = employee.location;
+      const allowedRooms = new Set(employee.homeRoomInstanceId ? [employee.homeRoomInstanceId] : []);
+      const reachable = [{ x: x - 1, y }, { x: x + 1, y }, { x, y: y - 1 }, { x, y: y + 1 }].some((point) =>
+        findCareAwareFacilityPath(state, context, state.environment.founderLocation, point, allowedRooms).length > 0);
+      if (!reachable) continue;
       add("tip.staff.praise", employee.id, simple({ kind: "praise_employee", employeeId: employee.id }, `Praise ${employee.displayName}`, `employee:${employee.id}`),
         { speaker: employee.displayName, values: { name: employee.displayName }, priority: 1, optional: true, lastFixTick: employeeWelfareFix(state, employee, context) });
     }
@@ -571,7 +589,7 @@ function evaluateSettledGuidanceTipCandidates(state: GameState, context: DomainC
     add("tip.wound.setup", "room.wound_ostomy", woundRemedy, { priority: 1, optional: true });
     if (appHomes.length && !state.serviceAppointmentsEnabled)
       add("tip.app.appointments", "app-appointments", simple({ kind: "enable_appointments" }, "Enable Scheduled appointments", "appointments"), { priority: 1 });
-    const appCapacity = getRoomStaffCapacity(state, "staff.app").capacity;
+    const appCapacity = guidanceStaffCapacity(state, "staff.app").capacity;
     if (appCapacity > 0 && appLookAvailable && state.employees.filter((employee) => employee.staffRoleDefinitionId === "staff.app").length >= appCapacity)
       add("tip.app.capacity", "staff.app", placeRemedy(state, "room.examination", context, true), { optional: true, values: { looks: String(appLookCount) } });
   }
@@ -625,41 +643,113 @@ export function guidanceHasLiveDireProblem(state: GameState, context: DomainCont
 
 function candidateKey(candidate: Pick<GuidanceTipCandidate, "id" | "targetKey">) { return `${candidate.id}|${candidate.targetKey}`; }
 
-function rootSignature(state: GameState, rootKey: string): string {
+interface RoomSignatureGroup {
+  rooms: [string, string, PlacedRoom["upgradeLevel"], number, number, PlacedRoom["orientation"]][];
+  doors: [string, string, DoorState["side"], number, boolean][];
+  assignments: [string, string | null][];
+  signature?: string;
+}
+
+function createRoomSignatureGroup(): RoomSignatureGroup {
+  return { rooms: [], doors: [], assignments: [] };
+}
+
+function indexRootSignatureInputs(state: GameState) {
+  const facility = createRoomSignatureGroup();
+  const byRoom = new Map<string, { group: RoomSignatureGroup; definitions: Set<RoomSignatureGroup> }>();
+  const byDefinition = new Map<string, RoomSignatureGroup>();
+  const employees = new Map<string, EmployeeState>();
+  const evsWorkers: [string, number, boolean][] = [];
+  const roomRoots: string[] = [];
+  const employeeRoots: string[] = [];
+
+  for (const { id, roomDefinitionId, upgradeLevel, x, y, orientation } of state.rooms) {
+    let room = byRoom.get(id);
+    if (!room) {
+      room = { group: createRoomSignatureGroup(), definitions: new Set() };
+      byRoom.set(id, room);
+    }
+    let definition = byDefinition.get(roomDefinitionId);
+    if (!definition) {
+      definition = createRoomSignatureGroup();
+      byDefinition.set(roomDefinitionId, definition);
+    }
+    const row: RoomSignatureGroup["rooms"][number] = [id, roomDefinitionId, upgradeLevel, x, y, orientation];
+    facility.rooms.push(row);
+    room.group.rooms.push(row);
+    definition.rooms.push(row);
+    room.definitions.add(definition);
+    roomRoots.push(`room:${id}`);
+  }
+  // A setup's doors and assignments can interleave across rooms. Append in
+  // the original traversal order so those signatures match the saved values.
+  for (const { id, roomId, side, offset, exterior } of state.doors) {
+    const room = byRoom.get(roomId);
+    if (!room) continue;
+    const row: RoomSignatureGroup["doors"][number] = [id, roomId, side, offset, exterior];
+    facility.doors.push(row);
+    room.group.doors.push(row);
+    for (const definition of room.definitions) definition.doors.push(row);
+  }
+  for (const employee of state.employees) {
+    const { id, homeRoomInstanceId, staffRoleDefinitionId, trainingLevel, training } = employee;
+    if (!employees.has(id)) employees.set(id, employee);
+    employeeRoots.push(`employee:${id}`);
+    if (staffRoleDefinitionId === "staff.evs_worker") evsWorkers.push([id, trainingLevel, Boolean(training)]);
+    const row: RoomSignatureGroup["assignments"][number] = [id, homeRoomInstanceId];
+    facility.assignments.push(row);
+    const room = homeRoomInstanceId === null ? undefined : byRoom.get(homeRoomInstanceId);
+    if (!room) continue;
+    room.group.assignments.push(row);
+    for (const definition of room.definitions) definition.assignments.push(row);
+  }
+  const evsClosets = byDefinition.get("room.evs_closet")?.rooms.map(([id, , upgradeLevel]) => [id, upgradeLevel]) ?? [];
+  return { facility, byRoom, byDefinition, employees, evsWorkers, evsClosets, employeeRoots, roomRoots };
+}
+
+function rootSignature(state: GameState, inputs: ReturnType<typeof indexRootSignatureInputs>, rootKey: string): string {
   // Only levers/fixes enter this fingerprint: fluctuations in demand, cash and
   // cleanliness do not endlessly renew grace or erase continuous eligibility.
   if (rootKey.startsWith("employee:")) {
-    const employee = state.employees.find((entry) => entry.id === rootKey.slice(9));
+    const employee = inputs.employees.get(rootKey.slice(9));
     return JSON.stringify(employee ? [employee.salaryPerExpenseInterval, employee.trainingLevel, Boolean(employee.training), employee.lastPraisedAtFacilityTick, employee.lastBreakAtFacilityTick ?? null] : null);
   }
   if (rootKey === "advertising") return String(state.advertisingLevel);
   if (rootKey === "appointments") return String(state.serviceAppointmentsEnabled);
   if (rootKey === "water") return String(latestEvent(state, ["water_cooler_refilled"]));
-  if (rootKey === "evs") return JSON.stringify([state.employees.filter((employee) => employee.staffRoleDefinitionId === "staff.evs_worker").map((employee) => [employee.id, employee.trainingLevel, Boolean(employee.training)]), state.rooms.filter((room) => room.roomDefinitionId === "room.evs_closet").map((room) => [room.id, room.upgradeLevel]), state.environment.lastLitterCleanupAtTick, state.environment.lastEvsRoomCleanupAtTick]);
+  if (rootKey === "evs") return JSON.stringify([inputs.evsWorkers, inputs.evsClosets, state.environment.lastLitterCleanupAtTick, state.environment.lastEvsRoomCleanupAtTick]);
   const roomId = rootKey.startsWith("room:") ? rootKey.slice(5) : null;
   const typeId = rootKey.startsWith("setup:") ? rootKey.slice(6) : rootKey.startsWith("care-chain:") ? rootKey.slice(11) : null;
-  const selected = state.rooms.filter((room) => roomId ? room.id === roomId : typeId ? room.roomDefinitionId === typeId : true);
-  return JSON.stringify([selected.map((room) => [room.id, room.roomDefinitionId, room.upgradeLevel, room.x, room.y, room.orientation]),
-    state.doors.filter((door) => selected.some((room) => room.id === door.roomId)).map((door) => [door.id, door.roomId, door.side, door.offset, door.exterior]),
-    state.employees.filter((employee) => !roomId && !typeId || selected.some((room) => room.id === employee.homeRoomInstanceId)).map((employee) => [employee.id, employee.homeRoomInstanceId])]);
+  const group = roomId ? inputs.byRoom.get(roomId)?.group : typeId ? inputs.byDefinition.get(typeId) : inputs.facility;
+  return group ? group.signature ??= JSON.stringify([group.rooms, group.doors, group.assignments]) : "[[],[],[]]";
 }
 
 /** Mutates only a reducer-owned clone and emits at most one receipt, never debt. */
 export function advanceGuidanceTips(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT,
   asOfRealMs = state.createdAtRealMs + state.facilityTick * 60_000): boolean {
   if (state.paused) return false;
+  const previous = swapGuidanceAppCapacityScope({ state });
+  try {
+    return advanceUnpausedGuidanceTips(state, context, asOfRealMs);
+  } finally {
+    swapGuidanceAppCapacityScope(previous);
+  }
+}
+
+function advanceUnpausedGuidanceTips(state: GameState, context: DomainContext, asOfRealMs: number): boolean {
   const tips = state.alertHumor.guidanceTips ??= createGuidanceTipsState(state.facilityTick);
   const tick = state.facilityTick;
   if (tips.introductoryCompletedAtTick === null && guidanceIntroductoryEncountersComplete(state))
     tips.introductoryCompletedAtTick = newest(...[TUTORIAL_ENCOUNTER_ID, SECOND_TUTORIAL_ENCOUNTER_ID].map((id) => state.encounters[id]?.resolvedAtFacilityTick)) ?? tick;
   // Observe levers even when their advice is ineligible (including turning
   // appointments off). Their absence from bounded event history is unknown.
-  const watchedRoots = ["advertising", "appointments", "evs", "water", "staff-welfare", ...state.employees.map((employee) => `employee:${employee.id}`),
-    ...state.rooms.map((room) => `room:${room.id}`), ...context.balanceRelease.facility.roomDefinitions
+  const inputs = indexRootSignatureInputs(state);
+  const watchedRoots = ["advertising", "appointments", "evs", "water", "staff-welfare", ...inputs.employeeRoots,
+    ...inputs.roomRoots, ...context.balanceRelease.facility.roomDefinitions
       .filter((room) => room.unlockFacilityLevel <= 4 || state.facilityLevel === 5)
       .map((room) => `setup:${room.id}`)];
   for (const root of watchedRoots) {
-    const signature = rootSignature(state, root);
+    const signature = rootSignature(state, inputs, root);
     const prior = tips.observations[root];
     if (!prior || signature !== prior.signature) {
       tips.observations[root] = { signature, changedAtTick: tick };
@@ -667,12 +757,12 @@ export function advanceGuidanceTips(state: GameState, context: DomainContext = P
     }
   }
   if (tips.introductoryCompletedAtTick === null) return false;
-  const candidates = evaluateGuidanceTipCandidates(state, context, asOfRealMs);
+  const candidates = projectGuidanceTipCandidates(state, context, asOfRealMs);
   const liveKeys = new Set(candidates.map(candidateKey));
   for (const key of Object.keys(tips.eligibleSince)) if (!liveKeys.has(key)) delete tips.eligibleSince[key];
   for (const [root, lock] of Object.entries(tips.rootLocks)) if (!candidates.some((candidate) => candidate.id === lock.tipId && candidate.targetKey === lock.targetKey)) delete tips.rootLocks[root];
   for (const candidate of candidates) {
-    const signature = rootSignature(state, candidate.rootKey);
+    const signature = rootSignature(state, inputs, candidate.rootKey);
     const observation = tips.observations[candidate.rootKey];
     if (!observation) tips.observations[candidate.rootKey] = { signature, changedAtTick: candidate.lastFixTick ?? tips.initializedAtTick };
     else if (observation.signature !== signature) {

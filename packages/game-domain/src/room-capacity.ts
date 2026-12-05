@@ -2,83 +2,15 @@ import { deterministicShuffle, RANDOM_STREAMS } from "./randomness";
 import { isEmployeeAwayForTraining } from "./employee-training";
 import type { DomainContext, EmployeeState, GameState, PlacedRoom } from "./types";
 import { reconcileReadingStations } from "./reading-stations";
+import { eligibleRooms, getRoomStaffCapacity, slotsForRole, STAFF_SLOTS } from "./room-staff-capacity";
 
-const STAFF_SLOTS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
-  "staff.receptionist": { "room.front_desk": 1 },
-  // One physical desk; M4's role also enforces the single-facility hire maximum.
-  "staff.executive": { "room.executive_office": 1 },
-  "staff.imaging_technician": {
-    "room.ultrasound": 1,
-    "room.xray": 1,
-    "room.ct": 1,
-    "room.mri": 1,
-  },
-  "staff.periop_nurse": { "room.periop_recovery": 2 },
-  "staff.endoscopy_nurse": { "room.endoscopy": 1 },
-  "staff.endoscopist": { "room.endoscopy": 1 },
-  "staff.phlebotomist": { "room.phlebotomy": 1 },
-  "staff.evs_worker": { "room.evs_closet": 1 },
-  "staff.glp1_np": { "room.glp1_telehealth_suite": 2 },
-  "staff.app": {
-    "room.examination": 1,
-    "room.minor_procedure": 1,
-    "room.pediatric_examination": 1,
-    "room.wound_ostomy": 1,
-  },
-  "staff.surgeon": { "room.surgeon_office": 2 },
-  "staff.or_nurse": { "room.ambulatory_or": 1 },
-  "staff.laboratory_technician": { "room.laboratory": 1 },
-  "staff.radiologist": { "room.reading": 4 },
-  "staff.pharmacist": { "room.pharmacy": 1 },
-  "staff.repair_person": { "room.maintenance_workshop": 1 },
-};
-
-export interface RoomStaffCapacity {
-  staffRoleDefinitionId: string;
-  builtRoomCount: number;
-  capacity: number;
-  slotsByRoomInstanceId: Readonly<Record<string, number>>;
-}
+export { getRoomStaffCapacity, type RoomStaffCapacity } from "./room-staff-capacity";
 
 export interface RoomSalePreview {
   roomId: string;
   roomDefinitionId: string;
   dismissedEmployees: Array<Pick<EmployeeState, "id" | "displayName" | "staffRoleDefinitionId">>;
   confirmationToken: string;
-}
-
-function slotsForRole(roleId: string): Readonly<Record<string, number>> {
-  return STAFF_SLOTS[roleId] ?? {};
-}
-
-function eligibleRooms(
-  state: GameState,
-  roleId: string,
-  excludedRoomId?: string,
-): PlacedRoom[] {
-  const slotDefinitions = slotsForRole(roleId);
-  return state.rooms
-    .filter((room) => room.id !== excludedRoomId && (slotDefinitions[room.roomDefinitionId] ?? 0) > 0)
-    .sort((left, right) => left.id.localeCompare(right.id));
-}
-
-export function getRoomStaffCapacity(
-  state: GameState,
-  staffRoleDefinitionId: string,
-): RoomStaffCapacity {
-  const slotDefinitions = slotsForRole(staffRoleDefinitionId);
-  const slotsByRoomInstanceId = Object.fromEntries(
-    eligibleRooms(state, staffRoleDefinitionId).map((room) => [
-      room.id,
-      slotDefinitions[room.roomDefinitionId] ?? 0,
-    ]),
-  );
-  return {
-    staffRoleDefinitionId,
-    builtRoomCount: Object.keys(slotsByRoomInstanceId).length,
-    capacity: Object.values(slotsByRoomInstanceId).reduce((total, slots) => total + slots, 0),
-    slotsByRoomInstanceId,
-  };
 }
 
 /**

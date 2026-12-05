@@ -18,7 +18,7 @@ globalThis.__playerViewTickProbe = (kind, role) => {
 };
 
 const targets = new Map([
-  [new URL("../../../../../packages/game-domain/src/room-capacity.ts", import.meta.url).href, [
+  [new URL("../../../../../packages/game-domain/src/room-staff-capacity.ts", import.meta.url).href, [
     ["getRoomStaffCapacity", '"capacity", arguments[1]'],
   ]],
   [new URL("../alertsEventsViewModel.ts", import.meta.url).href, [

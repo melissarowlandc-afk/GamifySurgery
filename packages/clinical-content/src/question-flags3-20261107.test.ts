@@ -135,7 +135,9 @@ describe("flags3 exact owner-flag candidates and retained live source",()=>{
        path === "packages/game-domain/src/colleagueNames.ts" ||
        path === "packages/game-domain/src/doors.ts" ||
        path === "packages/game-domain/src/executive-management.ts" ||
+       path === "packages/game-domain/src/guidance-tips.ts" ||
        path === "packages/game-domain/src/inspection-presentation.ts" ||
+       path === "packages/game-domain/src/room-capacity.ts" ||
        path === "packages/game-domain/src/room-upkeep-outages.ts") {
     expect(sourceSha256(readFileSync(url)), path).toBe(releasePins.get(path)?.sha256);
    } else {
