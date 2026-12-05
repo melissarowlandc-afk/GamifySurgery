@@ -8,14 +8,14 @@ import type { LocalPrototypeProfile } from "../prototypeStorage";
 import { type CloudCampaignMetadata } from "./codec";
 import type { CloudSourceProvenance } from "./codecEvidence";
 import type { VerifiedSessionSnapshot } from "./verifiedCopyCache";
-import { CloudSyncCoordinator, type CloudCheckpointReason, type CloudSyncView } from "./coordinator";
+import { CloudSyncCoordinator, type CloudCheckpointReason, type CloudSyncView, type ConfirmedSessionBase } from "./coordinator";
 import { CloudCodecError, logicalJsonText, type CodecJson } from "./codecJson";
 import { equalParsedJson } from "./codecWorkerJsonEqual";
 import { cloudCheckDeadline } from "./checkDeadline";
 import { CloudSyncError, type SnapshotLineage } from "./transport";
 import { SNAPSHOT_BASELINE, isSnapshotCopy, readSnapshotLineage } from "./snapshotCodec";
 import type { CloudCompressedText } from "./codecCompression";
-import { LocalJournalDrain, LOCAL_COMPACTION_MS, LOCAL_NATIVE_PREPARE_MS, LOCAL_SNAPSHOT_TAIL_LIMIT, freezeJournalCheckpoint, journalWorkerAddress } from "../localJournal";
+import { LocalJournalDrain, LOCAL_COMPACTION_MS, LOCAL_NATIVE_PREPARE_MS, LOCAL_SNAPSHOT_TAIL_LIMIT, freezeJournalCheckpoint, journalWorkerAddress, type PreparedJournal } from "../localJournal";
 import { CloudCacheError } from "./codecCache";
 import { bindJournal, prepareJournal } from "./journalCodec";
 import { cloudCampaignStorageKey } from "../accountStorageKey";
@@ -35,6 +35,10 @@ type CommandResult = Pick<OperationalEngineResult, "state" | "replayed" | "view"
   checkpoint?: GameEvidenceCheckpoint; delta?: GameEvidenceDelta | null;
 };
 type CommandPublication = { result: CommandResult; campaign: CloudCampaignMetadata; questions: readonly QuestionUsageReceipt[]; followup: "day-end" | "durable" | null };
+type JournalPrefix = { owner: string; through: number; snapshotSha256: string };
+type JournalBase = JournalPrefix & { revision: string };
+type CleanJournalBind = JournalBase & { checkedHead: boolean };
+type AcknowledgedSave = { base: Pick<ConfirmedSessionBase, "revision" | "snapshotSha256">; previous: ConfirmedSessionBase };
 
 export function cloudCampaignMetadata(profile: LocalPrototypeProfile): CloudCampaignMetadata {
   const campaign = profile.campaigns.find(row => row.campaignId === profile.activeCampaignId);
@@ -97,8 +101,11 @@ export class CloudGameSession {
   private lastCompactionAttempt = -Infinity;
   private warming: Promise<boolean> | null = null;
   private warmThrough = -1;
+  private verifiedCleanBind: CleanJournalBind | null = null;
+  private rebasedPrefix: JournalBase | null = null;
+  private stagedPrefix: JournalPrefix | null = null;
   private lastWarmFailure = -Infinity;
-  private lastNativePreparation = -Infinity;
+  private lastNativeWarmAttempt = -Infinity;
   private backgrounded = false;
   // The adapted baseline is durable before play. Optional candidate warming
   // must not restart the codec beside an unpublished engine initialization.
@@ -139,11 +146,18 @@ export class CloudGameSession {
     for (const receipt of coordinator.pendingCandidate?.usageQuestions ?? []) this.questions.set(receipt.receipt_id, receipt);
     this.unsubscribe = coordinator.subscribe(() => {
       if (!this.reloadRequired && coordinator.confirmedRevision !== this.boundRevision) {
-        this.reloadRequired = true; coordinator.requireSessionReload();
+        this.verifiedCleanBind = null; this.reloadRequired = true; coordinator.requireSessionReload();
       }
       this.emit();
     });
-    this.unsubscribeReceipts = coordinator.onAcknowledged(receipt => { this.boundRevision = receipt.revision; for (const id of receipt.usageReceiptIds) this.questions.delete(id); if (this.snapshotLineage) queueMicrotask(() => { if (!this.stopped) void this.rebaseTail(); }); });
+    this.unsubscribeReceipts = coordinator.onAcknowledged((receipt, previous) => {
+      this.boundRevision = receipt.revision; this.verifiedCleanBind = null;
+      for (const id of receipt.usageReceiptIds) this.questions.delete(id);
+      if (this.snapshotLineage) {
+        const base = { revision: receipt.revision, snapshotSha256: receipt.snapshotSha256 };
+        queueMicrotask(() => { if (!this.stopped) void this.rebaseTail({ base, previous }); });
+      }
+    });
     this.unsubscribeRecovery = coordinator.beforeReconnect(async () => await this.durable() || !this.dirty);
     this.unsubscribeCheckpoint = coordinator.beforeCheckpoint(reason => this.prepareCheckpoint(reason));
     this.unsubscribeAutomatic = automaticReconnect ? coordinator.onAutomaticSelection(() => this.reconnect()) : () => {};
@@ -212,6 +226,12 @@ export class CloudGameSession {
         session.journalDrain = new LocalJournalDrain(journal, key, owner, head.highWater, error => { session.journalFailure = true; coordinator.reportStorageRetry(error); },
           rows => session.engine?.hashJournalRows(rows) ?? Promise.resolve(null));
         coordinator.bindJournalOwner(owner);
+        // Hydration selected the verified confirmed copy and bind installed that
+        // checkpoint with an empty tail. This proves optional warming is idle.
+        const base = { owner, through: head.highWater, revision: confirmed.revision, snapshotSha256: confirmed.snapshot.uncompressedSha256 };
+        if (!pending && !adapted && !session.questions.size && isSnapshotCopy(confirmed) && head.snapshotFormat === 3 &&
+          head.owner === owner && head.highWater === head.snapshotThrough && !head.pendingUsageIds?.length && coordinator.matchesJournalBase(owner, base))
+          session.verifiedCleanBind = { ...base, checkedHead: false };
         session.journalDrain.onRecovered = () => { session.journalFailure = false; coordinator.confirmJournalDurability(); session.emit(); };
         session.journalDrain.onCommit = () => { session.journalFailure = false; coordinator.confirmJournalDurability(); session.emit();
           if (!session.commandRepair && !session.opening && !session.backgrounded && (typeof document === "undefined" || document.visibilityState !== "hidden")) void session.warmPrepared();
@@ -518,10 +538,33 @@ export class CloudGameSession {
     const drain = this.journalDrain;
     if (!drain || this.stopped || this.commandRepair) return Promise.resolve(false);
     if (this.warmThrough >= target) return Promise.resolve(true);
-    if (this.snapshotLineage && !force && performance.now() - this.lastNativePreparation < LOCAL_NATIVE_PREPARE_MS) return Promise.resolve(false);
+    const clean = this.verifiedCleanBind;
+    if (clean) {
+      if (drain.owner !== clean.owner || drain.committed !== clean.through || this.questions.size || this.journalFailure ||
+        drain.rebasePending || !this.coordinator.matchesJournalBase(drain.owner, clean)) this.verifiedCleanBind = null;
+      else if (!force) {
+        if (clean.checkedHead) return Promise.resolve(false); // No upload candidate was made.
+        // Keep the opening owner fence even if another document bound the
+        // journal before this heartbeat. A head check needs no seed or rows.
+        clean.checkedHead = true;
+        const started = performance.now();
+        return drain.store.head(drain.key).catch(() => null).then(head => {
+          if (this.stopped || this.verifiedCleanBind !== clean) return false;
+          if (head?.owner === clean.owner && head.highWater === clean.through && head.snapshotThrough === clean.through &&
+            !head.pendingUsageIds?.length) {
+            // Preserve the optional warm interval if Play follows this check.
+            this.lastNativeWarmAttempt = Math.max(this.lastNativeWarmAttempt, started);
+            return false;
+          }
+          this.verifiedCleanBind = null;
+          return this.warmPrepared(target);
+        });
+      }
+    }
+    if (this.snapshotLineage && !force && performance.now() - this.lastNativeWarmAttempt < LOCAL_NATIVE_PREPARE_MS) return Promise.resolve(false);
     if (this.warming) return this.warming.then(ok => ok && (this.warmThrough >= target || this.warmPrepared(target, force)));
     if (!force && performance.now() - this.lastWarmFailure < 60_000) return Promise.resolve(false);
-    if (this.snapshotLineage) this.lastNativePreparation = performance.now();
+    if (this.snapshotLineage) this.lastNativeWarmAttempt = performance.now();
     this.warming = this.coordinator.codec.run({ kind: "journalWarm", input: { address: journalWorkerAddress(drain.store, drain.key), owner: drain.owner } }).then(result => {
       this.warmThrough = result.through; this.lastWarmFailure = -Infinity; this.coordinator.preparationRecovered(); return true;
     }).catch(error => { this.lastWarmFailure = performance.now(); this.coordinator.reportPreparationFailure(error); return false; }).finally(() => {
@@ -529,6 +572,13 @@ export class CloudGameSession {
       if (!this.stopped && !this.backgrounded && drain.committed > this.warmThrough && performance.now() - this.lastWarmFailure >= 60_000) void this.warmPrepared();
     });
     return this.warming;
+  }
+  private async stagePrepared(prepared: PreparedJournal, reason: CloudCheckpointReason): Promise<boolean> {
+    const { owner, through, candidate } = prepared;
+    candidate.usageQuestions = candidate.usageQuestions.filter(r => this.questions.has(r.receipt_id));
+    if (!await this.coordinator.stage(candidate, reason, true)) return false;
+    if (candidate.saveFormat === 3) this.stagedPrefix = { owner, through, snapshotSha256: candidate.snapshot.uncompressedSha256 };
+    return true;
   }
   private async prepareCheckpoint(reason: CloudCheckpointReason, target?: number): Promise<boolean> {
     if (reason === "hidden" || reason === "pagehide") this.backgrounded = true;
@@ -548,8 +598,7 @@ export class CloudGameSession {
     if (leaving) {
       const ready = await this.journalDrain.store.prepared(this.journalDrain.key);
       if (!ready || ready.owner !== this.journalDrain.owner || ready.through < this.journalDrain.committed || ready.through - this.journalStart <= this.preparedVersion) return true;
-      ready.candidate.usageQuestions = ready.candidate.usageQuestions.filter(r => this.questions.has(r.receipt_id));
-      if (!await this.coordinator.stage(ready.candidate, reason, true)) return false;
+      if (!await this.stagePrepared(ready, reason)) return false;
       this.preparedVersion = ready.through - this.journalStart; this.dirty = this.changeVersion > this.preparedVersion;
       this.coordinator.noteLocalChange(this.dirty); return true;
     }
@@ -577,8 +626,7 @@ export class CloudGameSession {
           throw new CloudCacheError("conflict");
         prepared = { owner: drain.owner, through: rebuilt.through, candidate: rebuilt.candidate };
       }
-      prepared.candidate.usageQuestions = prepared.candidate.usageQuestions.filter(r => this.questions.has(r.receipt_id));
-      if (!await this.coordinator.stage(prepared.candidate, reason, true)) return false;
+      if (!await this.stagePrepared(prepared, reason)) return false;
       if (compact) {
         if (this.snapshotLineage) { if (!await this.rebaseTail()) return false; }
         else await prepareJournal(this.journalDrain!.store, this.journalDrain!.key, this.coordinator.codec, { compact: true, encode: false });
@@ -756,45 +804,52 @@ export class CloudGameSession {
   }
   /** Explicit support/import boundary: materialize local recovery without RPC. */
   prepareRecoveryCopy(): Promise<boolean> { return this.prepareCheckpoint("campaign-switch"); }
+  private async acknowledgedRebaseCovered(drain: LocalJournalDrain, { base, previous }: AcknowledgedSave): Promise<boolean> {
+    const rebased = this.rebasedPrefix, staged = this.stagedPrefix;
+    // The same stored recovery seed and the acknowledged upload must cover the
+    // exact prefix. A matching hash alone cannot prove durability or ownership.
+    if (!rebased || !staged || rebased.owner !== drain.owner || staged.owner !== drain.owner || rebased.through !== staged.through ||
+      rebased.revision !== previous.revision || rebased.snapshotSha256 !== previous.snapshotSha256 || staged.snapshotSha256 !== base.snapshotSha256) return false;
+    const current = () => !this.stopped && !this.reloadRequired && !this.commandRepair && !drain.error && !drain.rebasePending && !this.questions.size &&
+      drain.highWater === rebased.through && drain.committed === rebased.through && this.coordinator.matchesJournalBase(drain.owner, base);
+    if (!current()) return false;
+    const head = await drain.store.head(drain.key).catch(() => null);
+    return current() && head?.owner === drain.owner && head.snapshotFormat === 3 && head.highWater === rebased.through &&
+      head.snapshotThrough === rebased.through && !head.pendingUsageIds?.some(id => !head.acknowledgedUsage?.includes(id));
+  }
   /** Move records are only a crash-recovery tail. A full current-state baseline
    * replaces them at bounded boundaries; FSRS/clinical/world state is retained. */
-  private rebaseTail(): Promise<boolean> {
+  private rebaseTail(acknowledged?: AcknowledgedSave): Promise<boolean> {
     if (!this.snapshotLineage || this.stopped) return Promise.resolve(true);
     if (this.compacting) return this.compacting.then(() => !this.journalDrain?.error);
-    const drain = this.journalDrain;
+    const drain = this.journalDrain, engine = this.engine;
     if (drain?.rebasePending) return drain.drain();
-    if (this.engine) {
-      const engine = this.engine;
-      const work = this.ordered.run(async () => {
-        const lineage = { ...this.snapshotLineage!, sequence: this.snapshotLineage!.sequence + engine.head.sequence };
-        const checkpoint = await engine.compact();
-        this.snapshotLineage = lineage; this.checkpoint = checkpoint;
-        if (!drain) { this.lastCompaction = performance.now(); return true; }
-        const target = drain.highWater;
-        const seed = { checkpoint, campaign: this.campaign, source: this.source, confirmed: this.coordinator.confirmed,
-          usageQuestions: [...this.questions.values()], writerGeneration: this.coordinator.journalWriterGeneration,
-          snapshotPolicy: { lineage, ...(!isSnapshotCopy(this.coordinator.confirmed!) ? { legacyBaseSnapshot: this.legacyBaseSnapshot } : {}) } };
-        const ok = await drain.rebase(through => this.coordinator.codec.run({ kind: "journalRebase", input: {
-          address: journalWorkerAddress(drain.store, drain.key), owner: drain.owner, through, seed } }));
-        if (ok) { this.compactedThrough = target; this.lastCompaction = performance.now(); }
-        return ok;
-      }).catch(error => { this.coordinator.reportPreparationFailure(error); return false; });
-      this.compacting = work.then(() => {});
-      void this.compacting.finally(() => { this.compacting = null; }).catch(() => {});
-      return work;
-    }
-    const lineage = { ...this.snapshotLineage, sequence: this.snapshotLineage.sequence + this.checkpoint.snapshot.head.sequence };
-    const checkpoint = freezeJournalCheckpoint(createGameEvidenceCheckpoint(this.current));
-    prepareGameEvidenceCheckpoint(checkpoint);
-    this.snapshotLineage = lineage; this.checkpoint = checkpoint;
-    if (!drain) { this.lastCompaction = performance.now(); return Promise.resolve(true); }
-    const seed = { checkpoint, campaign: this.campaign, source: this.source, confirmed: this.coordinator.confirmed,
-      usageQuestions: [...this.questions.values()], writerGeneration: this.coordinator.journalWriterGeneration,
-      snapshotPolicy: { lineage, ...(!isSnapshotCopy(this.coordinator.confirmed!) ? { legacyBaseSnapshot: this.legacyBaseSnapshot } : {}) } };
-    const target = drain.highWater;
-    const work = drain.rebase(through => this.coordinator.codec.run({ kind: "journalRebase", input: {
-      address: journalWorkerAddress(drain.store, drain.key), owner: drain.owner, through, seed } }));
-    this.compacting = work.then(ok => { if (ok) { this.compactedThrough = target; this.lastCompaction = performance.now(); } });
+    const rebase = async () => {
+      if (drain && acknowledged && await this.acknowledgedRebaseCovered(drain, acknowledged)) return true;
+      const sequence = (engine?.head ?? this.checkpoint.snapshot.head).sequence;
+      const lineage = { ...this.snapshotLineage!, sequence: this.snapshotLineage!.sequence + sequence };
+      const checkpoint = engine ? await engine.compact() : freezeJournalCheckpoint(createGameEvidenceCheckpoint(this.current));
+      if (!engine) prepareGameEvidenceCheckpoint(checkpoint);
+      this.snapshotLineage = lineage; this.checkpoint = checkpoint;
+      if (!drain) { this.lastCompaction = performance.now(); return true; }
+      const target = drain.highWater, confirmed = this.coordinator.confirmed;
+      const seed = { checkpoint, campaign: this.campaign, source: this.source, confirmed,
+        usageQuestions: [...this.questions.values()], writerGeneration: this.coordinator.journalWriterGeneration,
+        snapshotPolicy: { lineage, ...(!isSnapshotCopy(confirmed!) ? { legacyBaseSnapshot: this.legacyBaseSnapshot } : {}) } };
+      const ok = await drain.rebase(async through => {
+        await this.coordinator.codec.run({ kind: "journalRebase", input: {
+          address: journalWorkerAddress(drain.store, drain.key), owner: drain.owner, through, seed } });
+        // The store leaves the existing seed in place at an already compacted
+        // prefix. Only an advancing rebase establishes a new seed proof.
+        if (confirmed && through > (this.rebasedPrefix?.through ?? this.journalStart))
+          this.rebasedPrefix = { owner: drain.owner, through, revision: confirmed.revision, snapshotSha256: confirmed.snapshot.uncompressedSha256 };
+      });
+      if (ok) { this.compactedThrough = target; this.lastCompaction = performance.now(); }
+      return ok;
+    };
+    const work = (engine ? this.ordered.run(rebase) : rebase()).catch(error => { this.coordinator.reportPreparationFailure(error); return false; });
+    if (!engine && !drain) return work;
+    this.compacting = work.then(() => {});
     void this.compacting.finally(() => { this.compacting = null; }).catch(() => {});
     return work;
   }

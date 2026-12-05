@@ -55,7 +55,7 @@ export type CloudCheckpointReason = "ordinary" | "hidden" | "pagehide" | "save-c
 export const CLOUD_UPLOAD_TIMEOUT_MS = 180_000;
 interface TimePair { wall: number; mono: number }
 interface LeaseWindow { lease: CloudLease; until: TimePair }
-interface ConfirmedSessionBase { campaignId: string; revision: string; snapshotSha256: string }
+export interface ConfirmedSessionBase { campaignId: string; revision: string; snapshotSha256: string }
 interface MountedJournalProof { owner: string; through: number; base: ConfirmedSessionBase; snapshotSha256: string }
 const confirmedBase = (copy: CloudConfirmed): ConfirmedSessionBase => ({ campaignId: copy.campaignId,
   revision: copy.revision, snapshotSha256: copy.snapshot.uncompressedSha256 });
@@ -71,7 +71,7 @@ export class CloudSyncCoordinator {
   private readonly clock: CloudClock;
   private readonly newId: () => string;
   private readonly listeners = new Set<() => void>();
-  private readonly receiptListeners = new Set<(receipt: CloudCommitReceipt) => void>();
+  private readonly receiptListeners = new Set<(receipt: CloudCommitReceipt, previous: ConfirmedSessionBase) => void>();
   private readonly connectionListeners = new Set<() => void>();
   private record: CloudCacheRead | null = null;
   private attempted: CloudCacheEntry | null = null;
@@ -382,6 +382,13 @@ export class CloudSyncCoordinator {
     return () => { if (this.prepareCheckpoint === prepare) this.prepareCheckpoint = null; };
   }
   get confirmedRevision(): string | null { return this.record?.entry.confirmed.revision ?? null; }
+  matchesJournalBase(owner: string, base: Pick<ConfirmedSessionBase, "revision" | "snapshotSha256">): boolean {
+    const entry = this.record?.entry, confirmed = entry?.confirmed;
+    return !this.stopped && this.journalOwner === owner && this.localDurable && !this.writerElsewhere &&
+      !this.localCacheConflict && !this.offlineBase && !this.commandRepairs && !this.overCapacityJournal &&
+      !this.attempted && !entry?.recovery && !confirmed?.priorRecovery &&
+      confirmed?.revision === base.revision && confirmed.snapshot.uncompressedSha256 === base.snapshotSha256;
+  }
   get hasPriorRecovery(): boolean { return Boolean(this.record?.entry.confirmed.priorRecovery); }
   get hasLocalCacheConflict(): boolean { return this.localCacheConflict; }
   get reconnectsAutomatically(): boolean { return this.autoReconnect; }
@@ -415,7 +422,7 @@ export class CloudSyncCoordinator {
     this.connectionListeners.add(listener); return () => { this.connectionListeners.delete(listener); };
   }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  onAcknowledged(listener: (receipt: CloudCommitReceipt) => void): () => void {
+  onAcknowledged(listener: (receipt: CloudCommitReceipt, previous: ConfirmedSessionBase) => void): () => void {
     this.receiptListeners.add(listener); return () => { this.receiptListeners.delete(listener); };
   }
   private recovery(): CloudRecovery | null { return (this.attempted ?? this.record?.entry)?.recovery ?? null; }
@@ -1115,6 +1122,7 @@ export class CloudSyncCoordinator {
         !same([...receipt.usageReceiptIds].sort(), request.usageQuestions.map(r => r.receipt_id).sort())) throw new CloudSyncError("corrupt");
       assertCloudRevision(receipt.revision);
       if (BigInt(receipt.revision) !== BigInt(request.expectedRevision) + 1n) throw new CloudSyncError("corrupt");
+      const previous = confirmedBase(this.record.entry.confirmed);
       const confirmed: CloudConfirmed = { ...this.record.entry.confirmed, revision: receipt.revision,
         acceptedAtMs: receipt.acceptedAtMs, snapshot: request.snapshot,
         evidence: { header: this.record.entry.confirmed.evidence.header,
@@ -1147,7 +1155,7 @@ export class CloudSyncCoordinator {
       if (this.journalOwner) this.mountedBase = confirmedBase(confirmed); // Verified own ACK; memory only.
       this.coveredUsage = new Set(receipt.usageReceiptIds);
       this.checkUploadHead = false;
-      for (const listener of this.receiptListeners) listener(receipt);
+      for (const listener of this.receiptListeners) listener(receipt, previous);
       // New commands can arrive throughout encoding/upload. Give that following
       // state its own quiet interval instead of uploading it on every pulse.
       this.dirtySince = following || this.journalDirty ? this.now() : null;
