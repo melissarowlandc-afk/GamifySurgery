@@ -141,8 +141,8 @@ describe("B-018 paused Build and staff commands through the evidence boundary", 
   });
 
   it("starts the outage when a room rotates away from its connection", () => {
-    const state = buildFixture(rotationClinic(), rotate); // 90° still connects to the Front Desk.
-    verifyOutage(state, rotate, examRoom, true);
+    // At 90°, the south door opens onto (32, 28), west of the Front Desk.
+    verifyOutage(rotationClinic(), rotate, examRoom, true);
   });
 
   it("clears the outage when a room rotates back to its connection", () => {

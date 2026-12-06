@@ -4,6 +4,7 @@ import type {
   DoorState,
   GridPoint,
   PlacedRoom,
+  RoomOrientation,
 } from "./types";
 import {
   getDoorCellsForSpatial,
@@ -11,6 +12,8 @@ import {
   getRotatedFootprint,
   isRoomDoorThresholdProofNavigable,
   prepareDoorThresholdOccupants,
+  rotateDirection,
+  rotateRoomLocalPoint,
 } from "./spatial";
 
 const CARDINAL_OFFSET: Record<CardinalDirection, GridPoint> = {
@@ -88,6 +91,19 @@ export function getDoorCells(
       y: inside.y + direction.y,
     },
   };
+}
+
+/** Keep the same wall cell through a turn. Wall offsets start at the top or
+ * left, so turning an edge can reverse the offset order. */
+export function rotateRoomDoor(door: DoorState, room: PlacedRoom, definition: RoomDefinition, orientation: RoomOrientation): DoorState {
+  if (orientation === room.orientation) return door;
+  const turn = ((orientation - room.orientation + 360) % 360) as RoomOrientation;
+  const cells = getDoorCells(door, room, definition);
+  const side = rotateDirection(door.side, turn);
+  if (!cells) return { ...door, side };
+  const inside = rotateRoomLocalPoint({ x: cells.inside.x - room.x, y: cells.inside.y - room.y },
+    getRotatedFootprint(definition, room.orientation), turn);
+  return { ...door, side, offset: side === "north" || side === "south" ? inside.x : inside.y };
 }
 
 export function getDefaultDoorOffset(

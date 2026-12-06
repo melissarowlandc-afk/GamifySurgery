@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { PROTOTYPE_DOMAIN_CONTEXT, type EmployeeState, type GameState } from "../src";
+import { getDoorCells, PROTOTYPE_DOMAIN_CONTEXT, type EmployeeState, type GameState } from "../src";
 import * as consults from "../src/clinic-consults";
 import { getRadiologistReadingStation } from "../src/reading-stations";
 import * as spatial from "../src/spatial";
@@ -48,8 +48,8 @@ const BASE_FINGERPRINTS = {
     movement: "700f347685f2e61c00de46baced2e0901a06f439fd92c2a1fccea2f851c375b3",
     receiptsAndEvents: "eed285a04d55b805ec46cecb6216e66104251213254954805aaa0d895b923dbc",
     format3State: {
-      "release 56": "ca85c609e1c7950fabafce7e4495a14af235eb6a13276ae7e1b907cfacd73035",
-      "shared tree": "83f17fd2d8c1013c8a9582531a7513a687a82087e5aab89b553ca5207e319e54",
+      "release 56": "fd11a9d67d8f2a3afdf9d0040639557185b3984c3455b59a3f1d5d2d5be4f8e3",
+      "shared tree": "138403cdc91b859a59505a709faf2bead15d09c37dd4ba35c38e1ee491a055ed",
     },
   },
   "room sale": {
@@ -180,10 +180,21 @@ describe("staff movement in a busy clinic at 4x", () => {
         expect(roomById(edited, ROTATED_ROOM)).toMatchObject({ x: 32, y: 24, orientation: 270 });
         expect(employeeById(edited, ROTATED_STAFF).location).toEqual({ x: 32, y: 26 });
         break;
-      case "room rotation":
+      case "room rotation": {
         expect(roomById(edited, ROTATED_ROOM)).toMatchObject({ x: 15, y: 24, orientation: 0 });
         expect(employeeById(edited, ROTATED_STAFF).location).toEqual({ x: 17, y: 24 });
+        const { room, definition } = tilesFor(edited, ROTATED_ROOM);
+        const expectedDoors = [
+          { id: "door.exam.rotated.west", side: "north", offset: 2, inside: { x: 17, y: 24 } },
+          { id: "door.exam.rotated.west.lower", side: "north", offset: 0, inside: { x: 15, y: 24 } },
+        ];
+        const positions = expectedDoors.map(({ id }) => {
+          const door = edited.doors.find(row => row.id === id);
+          return door && { id, side: door.side, offset: door.offset, inside: getDoorCells(door, room, definition)?.inside };
+        });
+        expect(positions).toEqual(expectedDoors);
         break;
+      }
       case "room sale":
         expect(edited.rooms.some(({ id }) => id === SOLD_ROOM)).toBe(false);
         expect(employeeById(edited, DISPLACED_STAFF).location).toEqual(SALE_TILE);

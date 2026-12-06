@@ -39,7 +39,7 @@ function crossesOpening(from: GridPoint, to: GridPoint, { inside, outside }: Doo
   return t >= 0 && t <= 1 && Math.abs(from[along] + t * (to[along] - from[along]) - inside[along]) <= .5;
 }
 
-function doorGeometry(state: GameState, context: DomainContext, removed?: DoorState, translation = false) {
+function doorGeometry(state: GameState, context: DomainContext, removed?: DoorState, remodel = false) {
   const tiles = new Map<string, Room>();
   for (const room of state.rooms) {
     const definition = getRoomDefinition(room.roomDefinitionId, context);
@@ -66,7 +66,7 @@ function doorGeometry(state: GameState, context: DomainContext, removed?: DoorSt
     else openings.set(key, [cells]);
   }
   const closed = removed && cellsFor(removed);
-  const entrance = translation ? publicEntrance(state, context) : null;
+  const entrance = remodel ? publicEntrance(state, context) : null;
   const roomAt = (point: GridPoint) => tiles.get(tileKey(point));
   function blockedEdge(from: GridPoint, to: GridPoint, allowed: ReadonlySet<string>): Room | undefined {
     // Sample each tile interval of the actual segment. A translated waypoint
@@ -101,7 +101,7 @@ function doorGeometry(state: GameState, context: DomainContext, removed?: DoorSt
     permitted: readonly string[] = []): PlacedRoom | undefined {
     let from = at ?? path[index];
     const goal = path.at(-1);
-    const allowed = translation && from && goal
+    const allowed = remodel && from && goal
       ? new Set([...permitted, roomAt(from)?.room.id ?? "", roomAt(goal)?.room.id ?? ""]) : null;
     for (let i = index + 1; from && i < path.length; i++) {
       const to = path[i]!;
@@ -168,32 +168,32 @@ export function deferPendingForTravelDelay(pending: PendingResult, delay: number
 /** A door edit owns its command clone. Failed replans retain their original
  * endpoints and cursors while paused, so a later edit or a reload can retry
  * without a second copy of the itinerary or a persisted remodel flag. */
-export function reconcileDoorRoutes(state: GameState, context: DomainContext, repair: boolean, removed?: DoorState, translation = false): string[] {
-  const live = doorGeometry(state, context, removed, translation);
+export function reconcileDoorRoutes(state: GameState, context: DomainContext, repair: boolean, removed?: DoorState, remodel = false): string[] {
+  const live = doorGeometry(state, context, removed, remodel);
   const blockedByEdit = (path: readonly GridPoint[], index: number, at?: GridPoint | null, permitted?: readonly string[]) =>
     live.blockedRoom(path, index, at, removed !== undefined, permitted);
   const blockedRooms = new Set<string>();
-  const doorIds = translation ? live.connectedDoorIds : new Set(state.doors.map(door => door.id));
+  const doorIds = remodel ? live.connectedDoorIds : new Set(state.doors.map(door => door.id));
 
   function replan(remaining: GridPoint[], permitted: readonly string[] = []): GridPoint[] {
     // Keep the original public entrance and any offscreen lead-in/lead-out.
     // A door edit cannot change the visitor's frozen sidewalk destination.
-    const entrance = translation ? publicEntrance(state, context) : null;
-    const first = translation
+    const entrance = remodel ? publicEntrance(state, context) : null;
+    const first = remodel
       ? Math.max(0, !live.roomAt(remaining[0]!) && entrance ? remaining.findIndex(point => same(point, entrance.inside)) : 0)
       : remaining.findIndex(point => live.roomAt(point));
     let last = remaining.length - 1;
-    if (translation) {
+    if (remodel) {
       if (!live.roomAt(remaining[last]!) && entrance) {
         let exit = last;
         while (exit > first && !same(remaining[exit], entrance.inside)) exit--;
         if (same(remaining[exit], entrance.inside)) last = exit;
       }
     } else while (last > first && !live.roomAt(remaining[last]!)) last--;
-    if (first < 0 || last < first || !translation && last === first) return [];
+    if (first < 0 || last < first || !remodel && last === first) return [];
     const from = remaining[first]!, to = remaining[last]!;
     const fromRoom = live.roomAt(from)?.room, toRoom = live.roomAt(to)?.room;
-    const allowed = new Set(translation ? [fromRoom?.id, toRoom?.id, ...permitted].filter((id): id is string => !!id) : remaining.flatMap(point => {
+    const allowed = new Set(remodel ? [fromRoom?.id, toRoom?.id, ...permitted].filter((id): id is string => !!id) : remaining.flatMap(point => {
       const room = live.roomAt(point)?.room;
       return room ? [room.id] : [];
     }));
@@ -204,7 +204,7 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
         return giftNativeExitPath(state, fromRoom, from, outside => ordinary(outside, goal));
       }
       if (native) return findLevelFiveSupportExitPath(state, native, from, goal, context, allowed);
-      return (!translation || fromRoom) && Number.isInteger(from.x) && Number.isInteger(from.y) ? ordinary(from, goal)
+      return (!remodel || fromRoom) && Number.isInteger(from.x) && Number.isInteger(from.y) ? ordinary(from, goal)
         : findRouteFromDisplacedLocationToPoint(state, context, from, goal, allowed);
     };
     let path: GridPoint[] = [];
@@ -219,12 +219,12 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
       else if (pediatric) path = pathToPediatricSupport(state, context, from, toRoom, pediatric.id);
     }
     if (!path.length) path = start(to);
-    if (!path.length && (translation || !Number.isInteger(to.x) || !Number.isInteger(to.y))) {
+    if (!path.length && (remodel || !Number.isInteger(to.x) || !Number.isInteger(to.y))) {
       path = findRouteFromDisplacedLocationToPoint(state, context, to, from, allowed).reverse();
     }
     if (!same(path[0], from) || !same(path.at(-1), to)) return [];
     const result = [...remaining.slice(0, first), ...path, ...remaining.slice(last + 1)];
-    return !(translation ? live.blockedRoom(result, 0, undefined, false, permitted) : live.blockedRoom(path, 0)) ? result : [];
+    return !(remodel ? live.blockedRoom(result, 0, undefined, false, permitted) : live.blockedRoom(path, 0)) ? result : [];
   }
 
   function continuation(path: readonly GridPoint[], index: number, at?: GridPoint | null, permitted?: readonly string[], required = true): GridPoint[] | null | undefined {
@@ -257,12 +257,12 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
     const barrier = blockedByEdit(movement.childPath, movement.pathIndex) ??
       blockedByEdit(movement.parentPath, movement.pathIndex);
     if (!barrier) {
-      if (repair && !translation) movement.doorIds = movement.doorIds.filter(id => doorIds.has(id));
+      if (repair && !remodel) movement.doorIds = movement.doorIds.filter(id => doorIds.has(id));
       continue;
     }
     const goal = movement.childPath.at(-1);
     const reservation = same(family.reservation?.childLocation, goal) ? family.reservation : null;
-    const plan = repair && planPediatricPair(state, context, family, reservation, goal, true, translation);
+    const plan = repair && planPediatricPair(state, context, family, reservation, goal, true, remodel);
     if (!plan || !same(goal, plan.movement.childPath.at(-1)) ||
       !same(movement.parentPath.at(-1), plan.movement.parentPath.at(-1)) ||
       !same(movement.childPath[movement.pathIndex], plan.movement.childPath[0]) ||
@@ -287,7 +287,7 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
     if (encounter.patientMovement && !paired.has(encounter.patientMovement)) {
       const repaired = move(encounter.patientMovement, encounter.patientLocation);
       const pending = encounter.pendingResult;
-      if (translation && !state.paused && repaired === null && encounter.patientMovement.kind === "departing_for_offsite_testing" &&
+      if (remodel && !state.paused && repaired === null && encounter.patientMovement.kind === "departing_for_offsite_testing" &&
           pending?.deliveredAtTick === null && !pending.diagnosticTiming && pending.offsiteTravel && pending.offsiteReturnStartedAtTick === null) {
         // Direct edits to a running legacy clinic cannot leave a broken
         // cached departure live. Its existing retry keeps the accepted result.
@@ -334,17 +334,17 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
     }
   }
 
-  for (const plan of translation ? getLiveRemodelDiagnosticPlans(state) : getDiagnosticOrderPlans(state)) for (const phase of plan.phases) {
+  for (const plan of remodel ? getLiveRemodelDiagnosticPlans(state) : getDiagnosticOrderPlans(state)) for (const phase of plan.phases) {
     // Active movement already has a live cursor. Its forecast may contain
     // crossings the actor finished before the remodel began.
     if (phase.status !== "queued" && phase.status !== "pending") continue;
-    const required = !translation || phase.kind === "patient_departure" || phase.kind === "patient_return";
+    const required = !remodel || phase.kind === "patient_departure" || phase.kind === "patient_return";
     const route = continuation(phase.forecast.patientPath ?? [], 0, undefined, undefined, required);
     if (route) phase.forecast.patientPath = route;
-    const founder = continuation(phase.forecast.founderPath ?? [], 0, undefined, undefined, !translation);
+    const founder = continuation(phase.forecast.founderPath ?? [], 0, undefined, undefined, !remodel);
     if (founder) phase.forecast.founderPath = founder;
     for (const employee of phase.forecast.employeePaths ?? []) {
-      const path = continuation(employee.path, 0, undefined, undefined, !translation);
+      const path = continuation(employee.path, 0, undefined, undefined, !remodel);
       if (path) employee.path = path;
     }
   }
@@ -366,13 +366,13 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
   }
   for (const operation of state.serviceOperations) {
     if (operation.status === "completed" || operation.status === "cancelled" || paired.has(operation)) continue;
-    if (move(operation, operation.location, translation ? operation.reservedRoomInstanceIds : undefined) && translation &&
+    if (move(operation, operation.location, remodel ? operation.reservedRoomInstanceIds : undefined) && remodel &&
       (operation.resourceWaitReason === "Waiting for a reachable door." || operation.resourceWaitReason === "Waiting for a connected route to the care room.")) {
       operation.resourceWaitReason = null;
     }
   }
   for (const actor of state.retailExternalActors) if (actor.lifecycle !== "departed" && !paired.has(actor)) {
-    if (move(actor, actor.location) && translation && actor.movementWaitReason === "Waiting for a reachable door.") {
+    if (move(actor, actor.location) && remodel && actor.movementWaitReason === "Waiting for a reachable door.") {
       actor.movementWaitReason = null;
     }
   }
@@ -380,16 +380,16 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
     if (["completed", "cancelled", "abandoned"].includes(operation.status)) continue;
     const repaired = move(operation, operation.location);
     const checkout = operation.giftCheckout;
-    if (!repair || !checkout || (!translation || !repaired) && doorIds.has(checkout.doorId)) continue;
+    if (!repair || !checkout || (!remodel || !repaired) && doorIds.has(checkout.doorId)) continue;
     const shop = state.rooms.find(room => room.id === operation.outletRoomInstanceId);
-    const front = translation ? publicEntrance(state, context)?.inside : undefined;
+    const front = remodel ? publicEntrance(state, context)?.inside : undefined;
     const doorId = shop && (live.doorUsedBy(shop.id, operation.path) ??
       (front && checkout.contactId && findLevelFiveSupportPath(state, shop, checkout.contactId, front, context)?.doorId));
     if (doorId) checkout.doorId = doorId;
   }
   for (const trip of state.patientAmenityTrips ?? []) {
     const repaired = move(trip);
-    if (trip.amenityKind !== "garden" || (!translation || !repaired) && doorIds.has(trip.supportDoorId)) continue;
+    if (trip.amenityKind !== "garden" || (!remodel || !repaired) && doorIds.has(trip.supportDoorId)) continue;
     const room = state.rooms.find(row => row.id === trip.gardenRoomInstanceId);
     if (!room) continue;
     const cursor = Math.floor(trip.pathIndex), current = trip.path[cursor];
@@ -404,11 +404,11 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
   }
   const activity = state.environment.founderActivity;
   const repairedFounder = move(activity, state.environment.founderLocation);
-  if (translation && !state.paused && repairedFounder === null && activity?.kind === "walk_to_point" && !activity.workMinutesRemaining) {
+  if (remodel && !state.paused && repairedFounder === null && activity?.kind === "walk_to_point" && !activity.workMinutesRemaining) {
     state.environment.founderActivity = { ...activity, kind: "return_to_front_desk", targetId: ROOM_REMODEL_FOUNDER_RETURN,
       path: [], pathIndex: 0, workMinutesRemaining: 0 };
   }
-  if (translation) move(state.environment.suspendedFounderActivity);
+  if (remodel) move(state.environment.suspendedFounderActivity);
   // Suspended activities are replanned by the existing consult resume path.
   // Inspectors use their own clearance graph and revalidate on the command.
   return [...blockedRooms];
@@ -417,53 +417,56 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
 /** Keep the room-access diagnostics used by Build. A room-level connection
  * can still leave a specific accepted furniture contact or paired route cut. */
 export const TRANSLATION_PLAN_EVENT_PREFIX = "event.room-translated.";
+export const ROTATION_PLAN_EVENT_PREFIX = "event.room-remodeled.";
 
-const lastTranslation = new WeakMap<DomainEvent, { oldest: DomainEvent; tick: number }>();
+const lastRemodel = new WeakMap<DomainEvent, { oldest: DomainEvent; tick: number }>();
 
 /** Derive the edit history from existing events. The tick clone shares their
  * rows, so the legacy watchdog can reuse the lookup across clock pulses. */
-export function latestRoomTranslationTick(state: GameState): number {
+export function latestRoomRemodelTick(state: GameState): number {
   const newest = state.events.at(-1), oldest = state.events[0];
   if (!newest || !oldest) return -Infinity;
-  const retained = lastTranslation.get(newest);
+  const retained = lastRemodel.get(newest);
   if (retained?.oldest === oldest) return retained.tick;
   let tick = -Infinity;
   for (let i = state.events.length - 1; i >= 0; i--) {
     const event = state.events[i]!;
-    const cached = lastTranslation.get(event);
+    const cached = lastRemodel.get(event);
     if (cached?.oldest === oldest) { tick = cached.tick; break; }
-    if (event.type === "room_moved" && (event.id.startsWith("event.room-moved.") || event.id.startsWith(TRANSLATION_PLAN_EVENT_PREFIX))) {
+    if (event.type === "room_rotated" || event.type === "room_moved" &&
+      (event.id.startsWith("event.room-moved.") || event.id.startsWith(TRANSLATION_PLAN_EVENT_PREFIX) ||
+        event.id.startsWith(ROTATION_PLAN_EVENT_PREFIX))) {
       tick = event.facilityTick;
       break;
     }
   }
-  lastTranslation.set(newest, { oldest, tick });
+  lastRemodel.set(newest, { oldest, tick });
   return tick;
 }
 
-export function roomTranslatedWhilePaused(state: GameState): boolean {
-  return state.paused && latestRoomTranslationTick(state) === state.facilityTick;
+export function roomRemodeledWhilePaused(state: GameState): boolean {
+  return state.paused && latestRoomRemodelTick(state) === state.facilityTick;
 }
 
 export function doorEditedWhilePaused(state: GameState): boolean {
   return state.paused && (state.events.some(event => event.type === "door_removed" && event.facilityTick === state.facilityTick) ||
-    roomTranslatedWhilePaused(state));
+    roomRemodeledWhilePaused(state));
 }
 
-export function getBuildExitAccessValidation(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT, repairTranslation = false) {
-  return withFacilityNavigationScope(() => validateBuildExitAccess(state, context, repairTranslation));
+export function getBuildExitAccessValidation(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT, repairRemodel = false) {
+  return withFacilityNavigationScope(() => validateBuildExitAccess(state, context, repairRemodel));
 }
 
-function validateBuildExitAccess(state: GameState, context: DomainContext, repairTranslation: boolean) {
+function validateBuildExitAccess(state: GameState, context: DomainContext, repairRemodel: boolean) {
   const access = getFacilityAccessValidation(state, context);
   if (!access.valid) return access;
   const cells = publicEntrance(state, context);
   const reached = cells && reachableFacilityRooms(cells.inside, state.rooms, state.doors, facilityDefinitionReader(context));
   const floorIssues = reached ? state.rooms.filter(room => !reached.has(room.id)).map(room => room.id) : [];
-  const translation = roomTranslatedWhilePaused(state);
+  const remodel = roomRemodeledWhilePaused(state);
   // Done previews the same transaction as Play without publishing route writes.
-  const routeState = translation && !repairTranslation ? cloneCommandState(state) : state;
-  const routeIssues = floorIssues.length && translation ? [] : reconcileDoorRoutes(routeState, context, translation, undefined, translation);
+  const routeState = remodel && !repairRemodel ? cloneCommandState(state) : state;
+  const routeIssues = floorIssues.length && remodel ? [] : reconcileDoorRoutes(routeState, context, remodel, undefined, remodel);
   const roomIds = [...new Set([...floorIssues, ...routeIssues])];
   if (!roomIds.length) return access;
   const issues = roomIds.map(id => {

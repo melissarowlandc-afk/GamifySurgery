@@ -30,7 +30,7 @@ const rowFields = { campaign, writerGeneration, usageQuestions: [] };
 // Opening SHA selects the stock timeline. Each pin covers ordered, labeled
 // fingerprints of the uncompressed bytes after every admitted operation.
 const sharedPins = {
-  guidance: "d1df8fd1e1b7b0dfc32a4a95ae0eb25e01a7c1eea5efb5ff78e89f312a8a1cfd",
+  guidance: "2b856170509f2edfcdb48164a6f0db4a7ade300f492fa8f4a6dda7292185f622",
   fsrs: "232ed3959624789664eb36f39f8c4b0fa08a5034c06e5ec059a8bd660df70001",
   ids: "8ccf4ed72573e1774893a207be3f3c3d69ae525588bfc0de6a35fa185c1c054e",
 };
@@ -38,18 +38,18 @@ const pinsByOpening = {
   // Plain release 61, f789c43a.
   "568fd4233b66bd0ab202b412544758b107367dcdf0c26fd97734da636d6f3900": {
     ...sharedPins,
-    state: "08241cbd890b8f65ebee1c0f8d327cede3a3abad6132a9c18cb22a16e02da937",
+    state: "c2f61930839341f735189020a6d424dbb2a8ca41256e06ce665e67aea8b2986b",
     records: "0abc398cf11a9efde5538509ab1bd04d982d166e3766fbf1140da58a5b22c49e",
-    patches: "9c478697808cb95bd665556245d7202ea1fa5a9801c186c9c73243c2b5e501be",
-    sealed: "b756088f96ce8dfd7db8acc82a75c7d737ea87f7c8b3fac7d20cc17c5093d6fd",
+    patches: "f4a67569545fd3698f9936c0d2bd08f915fabcf3080f3c2211a497f192b552f9",
+    sealed: "64a7928fe0d2844c3c0c35db70f6fdf4c3e94fe2639a149d6471071d663152a2",
   },
   // Release 61 plus the restored M1/M2 morale work.
   "dfdec55ce18b5e25275f46b459a5e97a24abf0b63fb083f0c645f6ad84a554e6": {
     ...sharedPins,
-    state: "e7a3023b3fef5fc3c365633bd1250c6800686c97d8eafffd994831bd481bbfa9",
+    state: "22c52ed7aa573e1cb3c22a2384a6bc9fbe7bd1aa0c29315f44be9f84f8d88ac9",
     records: "4f8a091f10353cc864029c0c4d0f69859de203a6a023757a3059df57e8c9e143",
-    patches: "6dd755d2ed97dcd2b559192e480d4ace7a8614098d4b6263383b83359edefda5",
-    sealed: "744afa3e4c44ab2f67aa15bbdff3e8f928ba9e18d6766732da72f826800c7ad5",
+    patches: "c908b1750fa4d85eac7553508193108a7c7b28b68f82a07c5a9fb44f21572a7d",
+    sealed: "1334991dbcd8ce81e2f0f78f4ede32c4c66c7b53af1b791363934d2fac5302b5",
   },
 };
 

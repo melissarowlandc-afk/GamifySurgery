@@ -1,12 +1,11 @@
 import {
   gameReducer, getDoorRemovalIssue, getRoomDefinition, getRoomInstanceFootprint, PROTOTYPE_DOMAIN_CONTEXT,
-  validateDoorPlacement, validateRoomRemodelPlan, rotateDirection,
+  validateDoorPlacement, validateRoomRemodelPlan, rotateRoomDoor,
   type GameCommand, type GameState, type GridPoint, type RoomOrientation,
 } from "@gamify-surgery/game-domain";
 import { getApprovedPlacementOrientations } from "../../facility/roomVisualLayout";
 import type { BuildValidation, DoorRequest, HallwayCell, HallwayPreview } from "./types";
 import { getRoomAccessWarning } from "../../ui/roomAccessFeedback";
-import { roomRemodelSelectionReason } from "../../session/roomRemodelSelection";
 
 function previewId(state: GameState, prefix: string): string {
   let id = prefix;
@@ -30,17 +29,14 @@ export function previewMobilePlacement(state: GameState, definitionId: string | 
     const room = state.rooms.find(row => row.id === movingId), definition = room && getRoomDefinition(room.roomDefinitionId);
     if (!room) return { valid: false, reason: "That room does not exist.", cost: 0 };
     if (!definition || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return { valid: false, reason: "Choose a valid grid location.", cost: 0 };
-    const reason = roomRemodelSelectionReason(state, movingId, orientation);
-    if (reason) return { valid: false, reason, cost: 0 };
     const step = { roomId: movingId, x, y, orientation: orientation ?? room.orientation };
     const validation = validateRoomRemodelPlan(state, [step], PROTOTYPE_DOMAIN_CONTEXT);
     if (!validation.valid) return { valid: false, reason: validation.reason, cost: 0 };
     // Drag previews need only final geometry/access, never a full state clone,
     // occupant transform or route-repair pass on every pointer movement.
-    const turn = ((step.orientation - room.orientation + 360) % 360) as RoomOrientation;
     const candidate = { ...state,
       rooms: state.rooms.map(row => row.id === movingId ? { ...row, x, y, orientation: step.orientation } : row),
-      doors: state.doors.map(door => door.roomId === movingId ? { ...door, side: rotateDirection(door.side, turn) } : door) };
+      doors: state.doors.map(door => door.roomId === movingId ? rotateRoomDoor(door, room, definition, step.orientation) : door) };
     const warning = getRoomAccessWarning(candidate, movingId);
     return { valid: true, reason: null, cost: 0, ...(warning ? { warning } : {}) };
   }

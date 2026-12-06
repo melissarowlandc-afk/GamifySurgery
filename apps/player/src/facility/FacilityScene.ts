@@ -4550,7 +4550,7 @@ export class FacilityScene extends Phaser.Scene {
     const next = getFacilityWorldSignatures(model, force ? undefined : before);
     if (before && next.rooms.geometry !== before.rooms.geometry && this.signatureModel?.campaignId === model.campaignId) {
       const previousModel = this.frozenCharacterModel ?? this.signatureModel;
-      if (previousModel) this.refreshTranslatedCharacters(previousModel, model);
+      if (previousModel) this.refreshRemodeledCharacters(previousModel, model);
     }
     if (!this.doorPresentation || !before || this.signatureModel?.campaignId !== model.campaignId ||
         next.rooms.geometry !== before.rooms.geometry || next.doors.geometry !== before.doors.geometry) {
@@ -4563,16 +4563,17 @@ export class FacilityScene extends Phaser.Scene {
 
   /** Room geometry is published on both commit and Undo. A carried actor must
    * take its new support position even while its pose and motion clock freeze. */
-  private refreshTranslatedCharacters(before: FacilityViewModel, after: FacilityViewModel): void {
+  private refreshRemodeledCharacters(before: FacilityViewModel, after: FacilityViewModel): void {
     const oldRooms = new Map(before.rooms.map(room => [room.instanceId, room]));
+    const turnedRooms = new Set<string>();
     let translated = false;
     for (const room of after.rooms) {
       const old = oldRooms.get(room.instanceId);
       if (!old) continue;
-      if ((old.orientation ?? 0) !== (room.orientation ?? 0)) return;
+      if ((old.orientation ?? 0) !== (room.orientation ?? 0)) turnedRooms.add(room.instanceId);
       translated ||= old.tileX !== room.tileX || old.tileY !== room.tileY;
     }
-    if (!translated) return;
+    if (!translated && !turnedRooms.size) return;
 
     type Actor = {
       location?: GridPoint; path?: GridPoint[]; pathIndex?: number;
@@ -4582,7 +4583,8 @@ export class FacilityScene extends Phaser.Scene {
     const refresh = (key: string, actor: Actor, old?: Actor) => {
       if (!old) return;
       const relocated = !samePoint(old.location, actor.location) ||
-        old.supportRoomInstanceId !== actor.supportRoomInstanceId || old.supportId !== actor.supportId;
+        old.supportRoomInstanceId !== actor.supportRoomInstanceId || old.supportId !== actor.supportId ||
+        (actor.supportRoomInstanceId !== undefined && turnedRooms.has(actor.supportRoomInstanceId));
       const routeChanged = old.pathIndex !== actor.pathIndex || old.path?.length !== actor.path?.length ||
         (old.path !== actor.path && actor.path?.some((point, i) => !samePoint(point, old.path?.[i])));
       if (relocated) {

@@ -5,7 +5,7 @@ import { getEmployeeRoleTrainingPercent, getEmployeeTrainingMoney } from "./empl
 import { bindRoomUpgradeRevenueQuote, createRoomUpgradeRevenueQuote, getRoomUpgradeQuotedFee } from "./room-upgrades";
 import { createGeneratedPatientActorIdentity } from "./appearance";
 import { getDoorCells } from "./doors";
-import { roomTranslatedWhilePaused } from "./door-route-repair";
+import { roomRemodeledWhilePaused } from "./door-route-repair";
 import {
   encounterHasActiveServiceOperation,
   founderHasActiveServiceOperation,
@@ -1032,7 +1032,7 @@ export function advanceRetailOperations(state: GameState, context: DomainContext
 /** Load/access reconciliation releases contacts without dispensing or advancing
  * any clock. A blocked native return holds its exact cursor until access returns. */
 export function reconcileGiftRetailTrips(state: GameState, context: DomainContext): void {
-  if (roomTranslatedWhilePaused(state)) return;
+  if (roomRemodeledWhilePaused(state)) return;
   for (const trip of state.retailOperations) {
     if (!trip.giftCheckout || terminal(trip)) continue;
     if (["walking_to_outlet", "queued", "purchasing"].includes(trip.status) &&

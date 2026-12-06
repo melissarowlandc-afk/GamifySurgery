@@ -26,7 +26,7 @@ export function useRemodelBlueprint(input: {
   useLayoutEffect(reset, [input.state.campaignId, reset]);
   const stage = useCallback((step: RoomRemodelStep): boolean => {
     if (!active || !current.current.buildMode || applying.current) return false;
-    const reason = roomRemodelSelectionReason(current.current.getState(), step.roomId, step.orientation);
+    const reason = roomRemodelSelectionReason(current.current.getState(), step.roomId);
     if (reason) { showCommandProblem(reason, "rejection"); current.current.announce(reason); return false; }
     const room = current.current.getState().rooms.find(row => row.id === step.roomId);
     if (!room || !getRoomDefinition(room.roomDefinitionId) || !Number.isSafeInteger(step.x) || !Number.isSafeInteger(step.y)) {
@@ -39,7 +39,7 @@ export function useRemodelBlueprint(input: {
   const editRoom = useCallback((id: string) => {
     if (!active || applying.current) return;
     const staged = draft.current.find(row => row.roomId === id);
-    const reason = roomRemodelSelectionReason(current.current.getState(), id, staged?.orientation);
+    const reason = roomRemodelSelectionReason(current.current.getState(), id);
     if (reason) { showCommandProblem(reason, "rejection"); current.current.announce(reason); return; }
     const room = current.current.getState().rooms.find(row => row.id === id);
     if (!room || !getRoomDefinition(room.roomDefinitionId)) { current.current.announce("That room is no longer available."); return; }

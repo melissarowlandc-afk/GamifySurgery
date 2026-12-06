@@ -1439,7 +1439,7 @@ export function usePrototypeSession(
       showCommandProblem("Select a room before rotating it.", "rejection"); setAnnouncement("Select a room before rotating it.");
       return;
     }
-    const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, "rotate");
+    const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
     if (reason) { showCommandProblem(reason, "rejection"); setAnnouncement(reason); return; }
     const orientations = getApprovedPlacementOrientations(
       selectedRoomDefinitionId,
@@ -1465,7 +1465,7 @@ export function usePrototypeSession(
         showCommandProblem("Select a room before choosing its location.", "rejection"); setAnnouncement("Select a room before choosing its location.");
         return false;
       }
-      const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, requestedOrientation ?? placementOrientation);
+      const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
       if (reason) { showCommandProblem(reason, "rejection"); setAnnouncement(reason); return false; }
       if (movingRoomInstanceId && blueprint.view.active) {
         return blueprint.stage({ roomId: movingRoomInstanceId, x: tileX, y: tileY, orientation: requestedOrientation ?? placementOrientation });
@@ -1572,7 +1572,7 @@ export function usePrototypeSession(
 
   const previewMobileRoom = useCallback((x: number, y: number, orientation?: RoomOrientation) => {
     if (blueprint.view.active && movingRoomInstanceId) {
-      const reason = roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, orientation ?? placementOrientation);
+      const reason = roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
       if (reason) return { valid: false, reason, cost: 0 };
       const room = stateRef.current.rooms.find(row => row.id === movingRoomInstanceId);
       const definition = room && getRoomDefinition(room.roomDefinitionId);

@@ -1,7 +1,7 @@
 import { applyRoomRemodel, remodelFounderReturnPath, ROOM_REMODEL_FOUNDER_RETURN, roomHasActiveRemodelWork, validateRoomRemodelPlan } from "./room-remodel";
 import { cloneCommandState } from "./commandStateClone";
-import { deferPendingForTravelDelay, doorEditedWhilePaused, getBuildExitAccessValidation, latestRoomTranslationTick, reconcileDoorRoutes,
-  roomTranslatedWhilePaused, TRANSLATION_PLAN_EVENT_PREFIX } from "./door-route-repair";
+import { deferPendingForTravelDelay, doorEditedWhilePaused, getBuildExitAccessValidation, latestRoomRemodelTick, reconcileDoorRoutes,
+  roomRemodeledWhilePaused, ROTATION_PLAN_EVENT_PREFIX, TRANSLATION_PLAN_EVENT_PREFIX } from "./door-route-repair";
 export { getBuildExitAccessValidation } from "./door-route-repair";
 import { founderConsultClockKey, founderProcedureConsultPath, procedureConsultKind, reconcileFounderConsultSources, selectProcedureConsult, sourceConsultOperation } from "./founder-consults";
 import { procedureCaseRequiresSource } from "./procedure-context";
@@ -31,6 +31,7 @@ import {
   type SyntheticClinicalCase,
 } from "@gamify-surgery/clinical-content";
 import {
+  APPROVED_ROOM_NAVIGATION_CONTRACTS,
   getServiceIncomeForRoute,
   getRoomUpgradeCleanlinessDecayMultiplier,
   getRoomUpgradeDefinition,
@@ -5071,7 +5072,7 @@ function reconcileFrozenPatientTravel(
           if (!frozenTarget) return null;
           const room = protectedCareRoomAtPoint(next, context, frozenTarget);
           if (!room) return frozenTarget;
-          if (honorBoundReturn && room.id === travel.originRoomInstanceId && latestRoomTranslationTick(original) >= pending.scheduledAtTick) {
+          if (honorBoundReturn && room.id === travel.originRoomInstanceId && latestRoomRemodelTick(original) >= pending.scheduledAtTick) {
             boundReturnRoomId = room.id;
             return frozenTarget;
           }
@@ -9664,12 +9665,9 @@ function reduceRotateRoom(
   if (!definition) {
     return rejectCommand(state, command, "The room definition does not exist.");
   }
-  if (roomHasActiveRemodelWork(state, room, context)) {
-    return rejectCommand(
-      state,
-      command,
-      "Wait for every character and reserved route to clear this room before rotating it.",
-    );
+  if (APPROVED_ROOM_NAVIGATION_CONTRACTS[room.roomDefinitionId]?.allowedOrientations.length === 1 &&
+    roomHasActiveRemodelWork(state, room, context)) {
+    return rejectCommand(state, command, "This room has a fixed furniture orientation.");
   }
   const orientation = ((room.orientation + 90) % 360) as PlacedRoom["orientation"];
   const candidate: PlacedRoom = { ...room, orientation };
@@ -9709,7 +9707,7 @@ function reduceRotateRoom(
     );
   }
   const next = cloneCommandState(state);
-  reconcileFrozenPatientTravel(applyRoomRemodel(next, [{ roomId: room.id, x: room.x, y: room.y, orientation }], context), next, context);
+  applyRoomRemodel(next, [{ roomId: room.id, x: room.x, y: room.y, orientation }], context);
   appendEvent(next, {
     id: `event.room-rotated.${room.id}.${command.operationId}`,
     type: "room_rotated",
@@ -9730,11 +9728,9 @@ function reduceRemodelPlan(
   const validation = validateRoomRemodelPlan(state, command.rooms, context);
   if (!validation.valid) return rejectCommand(state, command, validation.reason ?? "This remodel plan is unavailable.");
   const next = cloneCommandState(state);
-  const frozenTravel = applyRoomRemodel(next, command.rooms, context);
-  const translated = frozenTravel === next;
-  if (!translated) reconcileFrozenPatientTravel(frozenTravel, next, context);
+  const rotated = applyRoomRemodel(next, command.rooms, context);
   appendEvent(next, {
-    id: `${translated ? TRANSLATION_PLAN_EVENT_PREFIX : "event.room-remodeled."}${command.operationId}`, type: "room_moved",
+    id: `${rotated ? ROTATION_PLAN_EVENT_PREFIX : TRANSLATION_PLAN_EVENT_PREFIX}${command.operationId}`, type: "room_moved",
     facilityTick: next.facilityTick, encounterId: null,
     message: "Remodel applied. Check its doors before returning to play.", priority: "informational",
   });
@@ -11126,13 +11122,13 @@ function reduceGameCommand(
       return recordReceipt(next, command, "applied", "Finish report acknowledged. The clinic stays open for repeat inspections.");
     }
     case "SET_PAUSED": {
-      const resumeTranslation = !command.paused && roomTranslatedWhilePaused(state);
-      if (!resumeTranslation && !command.paused && doorEditedWhilePaused(state)) {
+      const resumeRemodel = !command.paused && roomRemodeledWhilePaused(state);
+      if (!resumeRemodel && !command.paused && doorEditedWhilePaused(state)) {
         const access = getBuildExitAccessValidation(state, context);
         if (!access.valid) return rejectCommand(state, command, access.reason!);
       }
       const next = cloneCommandState(state);
-      if (resumeTranslation) {
+      if (resumeRemodel) {
         const access = getBuildExitAccessValidation(next, context, true);
         if (!access.valid) return rejectCommand(state, command, access.reason!);
       }
