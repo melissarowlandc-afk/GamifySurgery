@@ -39,7 +39,7 @@ function activeWork(kind: "visit" | "test") {
 
 for (const kind of ["visit", "test"] as const) {
   for (const entry of ["Move", "Blueprint"] as const) {
-    it.each(["desktop", "phone"] as const)(`C1 D1: visibly refuses ${entry} selection for an in-service ${kind} on %s before entering the tool`, async layout => {
+    it.each(["desktop", "phone"] as const)(`B-019: opens ${entry} for an in-service ${kind} on %s before committing any edit`, async layout => {
       const { state, roomId, workId } = activeWork(kind), env = phoneTestDom();
       Object.assign(env.browser, { setInterval: vi.fn(() => 1), clearInterval: vi.fn() });
       const profile = { ...createFreshProfile(), tutorialsEnabled: false, activeCampaignId: state.campaignId,
@@ -59,9 +59,9 @@ for (const kind of ["visit", "test"] as const) {
       expect(before.serviceOperations.find(row => row.id === workId)).toMatchObject({ status: "in_service", reservedRoomInstanceIds: expect.arrayContaining([roomId]) });
       await env.click(entry);
       const feedback = allElements(env.doc.body, node => node.attributes.role === "alert" && node.attributes["aria-label"] === "Action feedback");
-      expect(feedback.map(node => node.textContent).join(" ")).toMatch(/in use|active.*work|(?:finish|complete).*(?:work|visit|test)/i);
-      expect(session.movingRoomInstanceId).toBeNull();
-      expect(session.selectedRoomDefinitionId).toBeNull();
+      expect(feedback.map(node => node.textContent).join(" ")).not.toMatch(/in use|active.*work|(?:finish|complete).*(?:work|visit|test)/i);
+      expect(session.movingRoomInstanceId).toBe(roomId);
+      expect(session.selectedRoomDefinitionId).toBe(before.rooms.find(room => room.id === roomId)!.roomDefinitionId);
       expect(session.remodelBlueprint.steps).toEqual([]);
       expect(session.state).toBe(before);
     });

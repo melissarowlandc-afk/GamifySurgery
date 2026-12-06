@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { GameState } from "@gamify-surgery/game-domain";
+import { placePhoneRoomMove } from "./phone-room-drag-helpers";
 import { readDurableLocalState } from "./ui-density-helpers";
 import {
   ROOM_A, ROOM_B, OCCUPANT, activeWorkFixture, animationFrames, beginBlueprint,
@@ -106,7 +107,7 @@ test("'B-008' leaving and re-entering Build Mode still moves an occupied idle ro
 });
 
 for (const kind of ["visit", "test", "procedure"] as const) {
-  test(`'B-008' a room with a real active ${kind} refuses a move with a visible explanation`, async ({ page }, info) => {
+  test(`'B-019' a room with a real active ${kind} moves with its accepted work`, async ({ page }, info) => {
     const layout = layoutFor(info.project.name);
     const fixture = activeWorkFixture(kind);
     await openRemodelClinic(page, layout, fixture.state);
@@ -117,22 +118,23 @@ for (const kind of ["visit", "test", "procedure"] as const) {
     expect(work.phaseEndsAtFacilityTick).toBeGreaterThan(before.facilityTick);
     const menu = await roomMenu(page, layout, fixture.roomId);
     const move = menu.getByRole("button", { name: "Move", exact: true });
-    if (await move.isVisible() && await move.isEnabled()) await move.click();
-    // Absence/disablement alone is silent. Require rendered refusal copy in the
-    // selected room or the ordinary action-feedback surface, never a title.
+    await expect(move).toBeEnabled();
+    await move.click();
     const explanation = page.locator(".room-action-menu p, .room-action-menu small, .mobile-build-room p, .mobile-build-controls [role=status], .build-placement-status, [role=alert][aria-label='Action feedback']").filter({ hasText: refusal });
-    await expect(explanation.first()).toBeVisible();
-    await animationFrames(page, 12);
-    const refused = await readDurableLocalState(page);
-    // A refusal may append its explanation to the event log. All simulation
-    // state, including the real reservation, actors, rooms and money, stays put.
-    expect({ ...world(refused), events: before.events }).toEqual(world(before));
-    // An invalid preview may remain visible to explain the refusal. Its
-    // confirmation must be disabled; visible copy and no world change remain
-    // mandatory. Requiring the explaining preview to disappear was a harness
-    // assumption, not the owner's requirement that active work cannot move.
-    const confirm = page.locator('[data-phone-build-confirm="placement"]');
-    if (await confirm.isVisible()) await expect(confirm).toBeDisabled();
+    await expect(explanation.first()).toBeHidden();
+    const destination = { x: 12, y: 16 };
+    if (layout === "phone" && (kind === "visit" || kind === "procedure")) {
+      await placePhoneRoomMove(page, roomAt(before, fixture.roomId), destination);
+    } else {
+      await placeMove(page, layout, destination, false, fixture.roomId);
+    }
+    await expect.poll(async () => roomAt(await readDurableLocalState(page), fixture.roomId)).toMatchObject(destination);
+    const moved = await readDurableLocalState(page);
+    expect(clockAndMoney(moved)).toEqual(clockAndMoney(before));
+    expect(moved.serviceOperations.find(operation => operation.id === work.id)).toMatchObject({
+      status: work.status, phaseIndex: work.phaseIndex, phaseEndsAtFacilityTick: work.phaseEndsAtFacilityTick,
+      reservedRoomInstanceIds: work.reservedRoomInstanceIds, reservedEmployeeIds: work.reservedEmployeeIds,
+    });
   });
 }
 

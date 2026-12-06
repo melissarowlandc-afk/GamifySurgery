@@ -15,6 +15,7 @@ import { createPatientDisplayName, createPatientPixelAppearance, getPatientAppea
 import { getNamePresentationProfile } from "./namePresentationProfiles";
 import { releaseGiftCheckout } from "./gift-retail";
 import { getDoorCells } from "./doors";
+import { roomTranslatedWhilePaused } from "./door-route-repair";
 import {
   getCurrentCapabilities,
   getRoomDefinition,
@@ -1554,7 +1555,10 @@ function reconcileOperationActorRoute(
 /** Load/tick watchdog: repair missing physical journeys without restarting an
  * accepted phase or charging/crediting work. MAX_SAFE_INTEGER is a legitimate
  * resource queue deadline, never proof that care is complete. */
-export function reconcileServiceOperationFlow(state: GameState, context: DomainContext, repairProcedureAccess = false): void {
+export function reconcileServiceOperationFlow(state: GameState, context: DomainContext, repairProcedureAccess = false, legacyRemodel = false): void {
+  // Loading a parked translation retains care while its doors are unfinished.
+  // The minute watchdog still uses its usual repairProcedureAccess path.
+  if (!repairProcedureAccess && !legacyRemodel && roomTranslatedWhilePaused(state)) return;
   for (const operation of state.serviceOperations) {
     if (!active(operation)) continue;
     const line = operationIncomeLine(operation);

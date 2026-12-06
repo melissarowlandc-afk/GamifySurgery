@@ -30,7 +30,7 @@ export function previewMobilePlacement(state: GameState, definitionId: string | 
     const room = state.rooms.find(row => row.id === movingId), definition = room && getRoomDefinition(room.roomDefinitionId);
     if (!room) return { valid: false, reason: "That room does not exist.", cost: 0 };
     if (!definition || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return { valid: false, reason: "Choose a valid grid location.", cost: 0 };
-    const reason = roomRemodelSelectionReason(state, movingId);
+    const reason = roomRemodelSelectionReason(state, movingId, orientation);
     if (reason) return { valid: false, reason, cost: 0 };
     const step = { roomId: movingId, x, y, orientation: orientation ?? room.orientation };
     const validation = validateRoomRemodelPlan(state, [step], PROTOTYPE_DOMAIN_CONTEXT);

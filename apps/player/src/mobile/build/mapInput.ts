@@ -27,7 +27,8 @@ export class PhoneBuildMapInput {
     if (state?.hallway) this.paint(point);
   }
   get ownsDrag(): boolean { return this.contact?.ownsDrag === true; }
-  get ghostDrag() { const contact = this.contact; return contact?.ownsDrag && contact.ghost && !this.read()?.hallway &&
+  get holdsGhost(): boolean { return this.contact?.ownsDrag === true && this.contact.ghost !== null && !this.read()?.hallway; }
+  get ghostDrag() { const contact = this.contact; return contact && this.holdsGhost &&
     Math.hypot(contact.point.x - contact.start.x, contact.point.y - contact.start.y) >= MAP_TOUCH_THRESHOLDS.movement
     ? { id: contact.id, point: contact.point } : null; }
   move(id: number, point: TouchPoint): void {

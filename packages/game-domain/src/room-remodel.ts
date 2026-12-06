@@ -8,6 +8,8 @@ import { cancelRetailTripsForActor } from "./retail-operations";
 import { reconcileServiceOperationFlow } from "./service-operations";
 import { findLevelFiveSupportPath, findLevelFiveSupportExitPath, getLevelFiveSupportRoomAt, getLevelFiveSupportTarget } from "./level-five-support";
 import { getDoorCells } from "./doors";
+import { getLiveRemodelDiagnosticPlans, reconcileDoorRoutes } from "./door-route-repair";
+import { withFacilityNavigationScope } from "./facilityNavigation";
 import type { DiagnosticOrderPlan, DomainContext, GameState, GridPoint, PlacedRoom, RoomRemodelStep } from "./types";
 
 export interface RemodelValidation {
@@ -87,6 +89,7 @@ export function validateRoomRemodelPlan(state: GameState, steps: readonly RoomRe
     return { valid: false, reason: "Choose rooms to remodel.", invalidRoomIds: [] };
   }
   const byId = new Map<string, RoomRemodelStep>();
+  const rotatesRoom = steps.some(step => step && state.rooms.some(room => room.id === step.roomId && room.orientation !== step.orientation));
   for (const step of steps) {
     // Commands can outlive a rebase or originate in a restored journal. Reject
     // stale/malformed input before reading a missing definition or orientation.
@@ -106,7 +109,7 @@ export function validateRoomRemodelPlan(state: GameState, steps: readonly RoomRe
       reject(room.id, "Choose an approved furniture orientation for this room.");
     if (changed(room, step) && context.balanceRelease.facility.protectedRoomDefinitionIds.includes(room.roomDefinitionId))
       reject(room.id, "The Front Desk and public entrance remain anchored to the sidewalk.");
-    if (changed(room, step) && roomHasActiveRemodelWork(state, room, context))
+    if (rotatesRoom && changed(room, step) && roomHasActiveRemodelWork(state, room, context))
       reject(room.id, "Wait for every character and reserved route to clear this room before moving it.");
     const { gridWidth, gridHeight } = context.balanceRelease.facility;
     if (!isInsideFacility({ ...room, ...step }, definition, gridWidth, gridHeight))
@@ -128,6 +131,147 @@ export function validateRoomRemodelPlan(state: GameState, steps: readonly RoomRe
     }
   }
   return { valid: reason === null, reason, invalidRoomIds: [...invalid].sort() };
+}
+
+type Translation = (point: GridPoint, previous?: GridPoint, roomId?: string) => GridPoint;
+
+/** A parked path keeps its existing cursor and destination if a later door
+ * edit is needed. Change coordinates here, then repair the final topology
+ * separately, without running any of the service or checkout schedulers. */
+function carryTranslation(state: GameState, carry: Translation, touchesEdit: (path: readonly GridPoint[]) => boolean, context: DomainContext): void {
+  const pathAt = (path: GridPoint[], index: number) => path.map((point, i) =>
+    i >= index ? carry(point, path[i - 1]) : point);
+  type Cursor = { path: GridPoint[]; pathIndex: number };
+  const carryPosition = (position: GridPoint, cursor?: Cursor | null) =>
+    carry(position, cursor?.path[Math.floor(cursor.pathIndex) - 1]);
+  const carryCursor = (cursor: Cursor) => {
+    if (cursor.path?.length) cursor.path = pathAt(cursor.path, Math.floor(cursor.pathIndex));
+  };
+  const carryingResources = new Set<NonNullable<DiagnosticOrderPlan["phases"][number]["resource"]>>();
+  const carryResource = (resource: DiagnosticOrderPlan["phases"][number]["resource"]) => {
+    if (!resource || carryingResources.has(resource)) return;
+    carryingResources.add(resource);
+    resource.patientAnchor = carry(resource.patientAnchor, undefined, resource.roomInstanceId);
+    resource.staffAnchor = carry(resource.staffAnchor, undefined, resource.roomInstanceId);
+  };
+  const carryLeg = (path: GridPoint[], start: number, speed: number) =>
+    pathAt(path, Math.min(path.length - 1, Math.max(0, state.facilityTick - start) * Math.max(speed, 1)));
+
+  for (const row of Object.values(state.encounters)) {
+    if (row.patientLocation) row.patientLocation = carryPosition(row.patientLocation, row.patientMovement);
+    if (row.patientMovement) carryCursor(row.patientMovement);
+    if (row.waitingDestination) {
+      row.waitingDestination.location = carry(row.waitingDestination.location, undefined, row.waitingDestination.roomInstanceId ?? undefined);
+    }
+    const pending = row.pendingResult;
+    if (pending?.deliveredAtTick === null) {
+      const onsite = pending.patientTravel, offsite = pending.offsiteTravel;
+      const travel = onsite ?? offsite;
+      if (travel) {
+        if (state.facilityTick <= travel.outboundArrivalTick) {
+          travel.outboundPath = carryLeg(travel.outboundPath, travel.outboundStartTick, travel.tilesPerTick);
+        } else if (onsite && state.facilityTick < onsite.serviceCompletionTick) {
+          // The final outbound contact remains the current body during the test.
+          onsite.outboundPath = pathAt(onsite.outboundPath, onsite.outboundPath.length - 1);
+        }
+        if (state.facilityTick <= travel.returnArrivalTick) {
+          travel.returnPath = carryLeg(travel.returnPath, onsite?.serviceCompletionTick ?? offsite!.returnStartTick, travel.tilesPerTick);
+        }
+      }
+      const step = row.steps[pending.originatingNodeIndex];
+      if (travel && step?.result?.operationId === pending.operationId) {
+        const mirror = step.result;
+        mirror.patientTravel = pending.patientTravel;
+        mirror.offsiteTravel = pending.offsiteTravel;
+      }
+    }
+    const interrupted = row.testOnlyContinuation?.saleInterruptedOffsite;
+    if (interrupted) interrupted.returnPath = pathAt(interrupted.returnPath, 0);
+  }
+  for (const row of [...state.employees, ...(state.departingEmployees ?? [])]) {
+    row.location = carryPosition(row.location, row);
+    carryCursor(row);
+  }
+  for (const row of state.serviceOperations) {
+    if (row.location) row.location = carryPosition(row.location, row);
+    carryCursor(row);
+    if (finished(row.status)) continue;
+    const bed = row.periopBedReservation;
+    if (bed) bed.endpoint = carry(bed.endpoint, undefined, bed.roomInstanceId);
+    for (const task of row.periopNurseAttention?.tasks ?? []) {
+      if (task.standingPoint && task.completedAtFacilityTick === null) {
+        task.standingPoint = carry(task.standingPoint, undefined, bed?.roomInstanceId);
+      }
+    }
+    carryResource(row.diagnosticPhaseWork?.resource ?? null);
+    for (const binding of row.diagnosticPhysicalWork?.phaseBindings ?? []) carryResource(binding.resource);
+  }
+  for (const row of state.retailExternalActors) {
+    if (row.location) row.location = carryPosition(row.location, row);
+    carryCursor(row);
+    const waiting = row.procedureCompanion?.waitingReservation;
+    if (waiting) waiting.location = carry(waiting.location, undefined, waiting.roomInstanceId);
+  }
+  for (const row of state.retailOperations) {
+    row.location = carryPosition(row.location, row);
+    if (row.returnLocation) row.returnLocation = carry(row.returnLocation);
+    if (!retailFinished(row.status)) carryCursor(row);
+    else if (row.path[row.pathIndex]) row.path[row.pathIndex] = row.location;
+  }
+  for (const family of Object.values(state.pediatricFamilies ?? {})) {
+    const reservation = family.reservation;
+    if (reservation) {
+      reservation.childLocation = carry(reservation.childLocation, undefined, reservation.roomInstanceId);
+      reservation.parentLocation = carry(reservation.parentLocation, undefined, reservation.roomInstanceId);
+    }
+    const checkpoint = family.procedureFlow?.parentCheckpoint;
+    if (checkpoint) checkpoint.location = carry(checkpoint.location, undefined, checkpoint.roomInstanceId);
+    if (family.movement) {
+      family.movement.childPath = pathAt(family.movement.childPath, family.movement.pathIndex);
+      family.movement.parentPath = pathAt(family.movement.parentPath, family.movement.pathIndex);
+    }
+  }
+  for (const trip of state.patientAmenityTrips ?? []) {
+    trip.returnTarget = carry(trip.returnTarget);
+    carryCursor(trip);
+  }
+  const activity = state.environment.founderActivity;
+  state.environment.founderLocation = carryPosition(state.environment.founderLocation, activity);
+  for (const task of [activity, state.environment.suspendedFounderActivity]) {
+    if (!task) continue;
+    const oldGoal = task.path.at(-1);
+    carryCursor(task);
+    const goal = task.path.at(-1);
+    if (oldGoal && goal && !same(oldGoal, goal) && task.kind === "walk_to_point" && task.targetId === `map.${oldGoal.x}.${oldGoal.y}`) {
+      task.targetId = `map.${goal.x}.${goal.y}`;
+    }
+  }
+  for (const actor of state.levelFive?.inspectionPresentation.actors ?? []) {
+    const rebase = actor.phase === "walking" && actor.pathIndex > 0 && touchesEdit(actor.path);
+    actor.location = carryPosition(actor.location, actor);
+    carryCursor(actor);
+    if (rebase) {
+      actor.path = [actor.location, ...actor.path.slice(actor.pathIndex + 1)];
+      actor.pathIndex = 0;
+    }
+    const goal = actor.path.at(-1);
+    const onSidewalk = goal && goal.y === context.balanceRelease.facility.gridHeight &&
+      goal.x >= 0 && goal.x < context.balanceRelease.facility.gridWidth;
+    if (actor.phase === "walking" && goal && !onSidewalk && !state.rooms.some(room => inside(goal, room, context))) {
+      // An inspector route cannot end beyond the facility's observation floor.
+      actor.phase = "stationary"; actor.path = [actor.location]; actor.pathIndex = 0;
+      actor.observingUntilFacilityTick = state.facilityTick;
+    }
+  }
+  for (const litter of state.environment.litterItems) litter.location = carry(litter.location, undefined, litter.roomId ?? undefined);
+
+  for (const plan of getLiveRemodelDiagnosticPlans(state)) for (const phase of plan.phases) {
+    if (phase.status === "completed" || phase.status === "cancelled") continue;
+    carryResource(phase.resource);
+    if (phase.forecast.patientPath) phase.forecast.patientPath = pathAt(phase.forecast.patientPath, 0);
+    for (const employee of phase.forecast.employeePaths ?? []) employee.path = pathAt(employee.path, 0);
+    if (phase.forecast.founderPath) phase.forecast.founderPath = pathAt(phase.forecast.founderPath, 0);
+  }
 }
 
 /** Mutates a command-owned clone only, after complete validation. Each point is
@@ -168,8 +312,15 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
     points.push(...((APPROVED_PEDIATRIC_SUPPORT_ROUTES as Record<string, Array<{ walkingPath: number[][] }>>)[before.roomDefinitionId]?.flatMap(route => route.walkingPath) ?? []));
     for (const p of points) remember({ x: before.x + p[0]! - .5, y: before.y + p[1]! - .5 }, { x: after.x + p[0]! - .5, y: after.y + p[1]! - .5 });
   }
-  const carry = (point: GridPoint): GridPoint => {
-    const transform = transforms.find(({ before }) => inside(point, before, context));
+  const carry: Translation = (point, previous, roomId) => {
+    const doorway = previous && (point.x % 1 === .5 || point.y % 1 === .5) && translationThresholds.find(({ cells }) => {
+      const across = cells.inside.x === cells.outside.x ? "y" : "x";
+      const along = across === "x" ? "y" : "x";
+      return point[across] === (cells.inside[across] + cells.outside[across]) / 2 &&
+        Math.abs(point[along] - cells.inside[along]) <= .5 && previous[across] !== point[across];
+    });
+    const transform = doorway ? (inside(previous, doorway.transform.before, context) ? doorway.transform : undefined)
+      : transforms.find(({ before }) => (roomId === undefined || before.id === roomId) && inside(point, before, context));
     if (!transform) return { ...point };
     const { before, after, definition } = transform;
     const key = `${before.id}:${point.x}:${point.y}`;
@@ -189,7 +340,20 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
       Math.abs(b.x - desired.x) - Math.abs(b.y - desired.y) || a.y - b.y || a.x - b.x)[0] ?? getRoomNavigationAnchor(after, definition);
     memo.set(key, result); return { ...result };
   };
+  const translationOnly = transforms.every(({ before, after }) => before.orientation === after.orientation);
+  const translationThresholds = translationOnly ? transforms.flatMap(transform => state.doors.flatMap(door => {
+    if (door.roomId !== transform.before.id) return [];
+    const cells = getDoorCells(door, transform.before, transform.definition);
+    return cells ? [{ transform, cells }] : [];
+  })) : [];
   const touched = (path: readonly GridPoint[]) => path.some(point => transforms.some(({ before, after }) => inside(point, before, context) || inside(point, after, context)));
+  if (translationOnly) {
+    if (transforms.length) {
+      carryTranslation(state, carry, touched, context);
+      withFacilityNavigationScope(() => reconcileDoorRoutes(state, context, true, undefined, true));
+    }
+    return state;
+  }
   const nativeContacts = state.rooms.flatMap(room => [...new Set((APPROVED_LEVEL5_SUPPORT_ROUTES[room.roomDefinitionId as keyof typeof APPROVED_LEVEL5_SUPPORT_ROUTES] ?? []).map(row => row.targetId))]
     .flatMap(id => { const point = getLevelFiveSupportTarget(room, id); return point ? [{ room, id, point }] : []; }));
   const doorOutside = (room: PlacedRoom) => {
@@ -230,7 +394,7 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
     // The room carries an already-legal internal journey with its furniture.
     // Preserve its exact fine-grid knots instead of routing via a coarse graph.
     if (transforms.some(({ before, after }) => before.orientation === after.orientation && inside(oldLocation, before, context) && remaining.every(point => inside(point, before, context)))) {
-      movement.path = remaining.map(carry); movement.pathIndex = 0; movement.lastMovedAtFacilityTick = state.facilityTick; return true;
+      movement.path = remaining.map(point => carry(point)); movement.pathIndex = 0; movement.lastMovedAtFacilityTick = state.facilityTick; return true;
     }
     const path = route(start, carry(oldGoal));
     movement.path = path; movement.pathIndex = 0; movement.lastMovedAtFacilityTick = state.facilityTick;
@@ -252,7 +416,7 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
     const pending = row.pendingResult;
     if (pending?.deliveredAtTick === null && pending.patientTravel) {
       const travel = pending.patientTravel;
-      pending.patientTravel = { ...travel, outboundPath: travel.outboundPath.map(carry), returnPath: travel.returnPath.map(carry) };
+      pending.patientTravel = { ...travel, outboundPath: travel.outboundPath.map(point => carry(point)), returnPath: travel.returnPath.map(point => carry(point)) };
       // Repair a FUTURE return leg now too. The existing reducer reconciler
       // handles the current physical leg (including disconnected-door waits).
       const from = pending.patientTravel.returnPath[0], to = pending.patientTravel.returnPath.at(-1);
@@ -362,7 +526,7 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
       if (parent) { parent.path = []; parent.pathIndex = 0; parent.movementWaitReason = "Waiting for a reachable door."; }
     }
   }
-  reconcileServiceOperationFlow(state, context);
+  reconcileServiceOperationFlow(state, context, false, true);
   // Reconciliation needs a before-image of the current travel clocks only,
   // not a second clone of FSRS, frozen cases or the whole campaign history.
   const original = { ...state, encounters: { ...state.encounters } };

@@ -197,9 +197,15 @@ function align(a: GridPoint[], b: GridPoint[], padStart: boolean): [GridPoint[],
   return [pad(a), pad(b)];
 }
 
+function roundedHallwayKnot(state: GameState, context: DomainContext, point: GridPoint): GridPoint {
+  const room = pediatricRoomAtPoint(state, context, point);
+  return room && getRoomDefinition(room.roomDefinitionId, context)?.kind === "hallway"
+    ? { x: Math.round(point.x), y: Math.round(point.y) } : point;
+}
+
 /** Pure plan first; the caller commits both physical places in one mutation. */
 export function planPediatricPair(state: GameState, context: DomainContext, family: PediatricFamilyState, reservation: Reservation | null,
-  point?: GridPoint, remodel = false): PediatricPairPlan | null {
+  point?: GridPoint, remodel = false, rejoinAfterTranslation = false): PediatricPairPlan | null {
   const child = childRecord(state, family);
   const parent = state.retailExternalActors.find(actor => actor.id === family.parentActorId);
   if (!child.location || !parent?.location) return null;
@@ -215,16 +221,27 @@ export function planPediatricPair(state: GameState, context: DomainContext, fami
   const destinationsParent = room ? destinationVariants(state, context, room, targetParent, reservation!.parentSeatId, remodel) : [{ path: [targetParent], doorId: null }];
   const allowed = new Set([room?.id, pediatricRoomAtPoint(state, context, child.location)?.id].filter((id): id is string => Boolean(id)));
   for (const fromChild of exitVariants(state, context, child.location, remodel)) for (const fromParent of exitVariants(state, context, parent.location, remodel)) {
-    if (fromChild.doorId !== fromParent.doorId) continue;
+    if (!rejoinAfterTranslation && fromChild.doorId !== fromParent.doorId) continue;
+    let childStart = fromChild.path, parentStart = fromParent.path;
+    if (rejoinAfterTranslation) {
+      // A moved threshold can put the two starting knots on separate sides
+      // of the clinic. Rejoin on public floor before their next shared door.
+      const meet = roundedHallwayKnot(state, context, childStart.at(-1)!);
+      const parentKnot = roundedHallwayKnot(state, context, parentStart.at(-1)!);
+      const approach = same(meet, parentKnot) ? [meet] : ordinaryRoute(state, context, parentKnot, meet, allowed);
+      if (!approach.length) continue;
+      childStart = join(childStart, [meet]);
+      parentStart = join(parentStart, approach);
+    }
     for (const toChild of destinationsChild) for (const toParent of destinationsParent) {
       if (toChild.doorId !== toParent.doorId) continue;
-      const common = ordinaryRoute(state, context, fromChild.path.at(-1)!, toChild.path[0]!, allowed);
+      const common = ordinaryRoute(state, context, childStart.at(-1)!, toChild.path[0]!, allowed);
       if (!common.length) continue;
-      const [a, b] = align(fromChild.path, fromParent.path, true);
+      const [a, b] = align(childStart, parentStart, true);
       const [c, d] = align(toChild.path, toParent.path, false);
       return { reservation, movement: { version: "pediatric-pair-travel.v1", childPath: [...a, ...common.slice(1), ...c.slice(1)],
         parentPath: [...b, ...common.slice(1), ...d.slice(1)], pathIndex: 0, lastMovedAtFacilityTick: state.facilityTick,
-        doorIds: [...new Set([fromChild.doorId, toChild.doorId, ...state.doors.filter(door => {
+        doorIds: [...new Set([fromChild.doorId, fromParent.doorId, toChild.doorId, ...state.doors.filter(door => {
           const owningRoom = state.rooms.find(row => row.id === door.roomId);
           const owningDefinition = owningRoom && getRoomDefinition(owningRoom.roomDefinitionId, context);
           const cells = owningRoom && owningDefinition && getDoorCells(door, owningRoom, owningDefinition);

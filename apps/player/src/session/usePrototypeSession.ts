@@ -1439,7 +1439,7 @@ export function usePrototypeSession(
       showCommandProblem("Select a room before rotating it.", "rejection"); setAnnouncement("Select a room before rotating it.");
       return;
     }
-    const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
+    const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, "rotate");
     if (reason) { showCommandProblem(reason, "rejection"); setAnnouncement(reason); return; }
     const orientations = getApprovedPlacementOrientations(
       selectedRoomDefinitionId,
@@ -1465,7 +1465,7 @@ export function usePrototypeSession(
         showCommandProblem("Select a room before choosing its location.", "rejection"); setAnnouncement("Select a room before choosing its location.");
         return false;
       }
-      const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
+      const reason = movingRoomInstanceId && roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, requestedOrientation ?? placementOrientation);
       if (reason) { showCommandProblem(reason, "rejection"); setAnnouncement(reason); return false; }
       if (movingRoomInstanceId && blueprint.view.active) {
         return blueprint.stage({ roomId: movingRoomInstanceId, x: tileX, y: tileY, orientation: requestedOrientation ?? placementOrientation });
@@ -1572,7 +1572,7 @@ export function usePrototypeSession(
 
   const previewMobileRoom = useCallback((x: number, y: number, orientation?: RoomOrientation) => {
     if (blueprint.view.active && movingRoomInstanceId) {
-      const reason = roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId);
+      const reason = roomRemodelSelectionReason(stateRef.current, movingRoomInstanceId, orientation ?? placementOrientation);
       if (reason) return { valid: false, reason, cost: 0 };
       const room = stateRef.current.rooms.find(row => row.id === movingRoomInstanceId);
       const definition = room && getRoomDefinition(room.roomDefinitionId);
@@ -1651,6 +1651,10 @@ export function usePrototypeSession(
       setAnnouncement(`Cannot return to play: ${reason}`);
       return;
     }
+    if (!preBuildPausedRef.current && stateRef.current.paused && (yield execute(
+      { type: "SET_PAUSED", paused: false },
+      { announceReceipt: false },
+    )) !== "applied") return;
     setBuildMode(false);
     buildHistoryRef.current = [];
     buildHistoryLabelsRef.current = [];
@@ -1662,12 +1666,6 @@ export function usePrototypeSession(
     setMovingRoomInstanceId(null);
     setSelectedRoomInstanceId(null);
     setPlacementOrientation(0);
-    if (!preBuildPausedRef.current && stateRef.current.paused) {
-      (yield execute(
-        { type: "SET_PAUSED", paused: false },
-        { announceReceipt: false },
-      ));
-    }
     setAnnouncement(
       preBuildPausedRef.current
         ? "Build Mode closed. The clinic remains paused."

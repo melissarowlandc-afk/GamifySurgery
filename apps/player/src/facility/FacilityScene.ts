@@ -317,7 +317,7 @@ import { rasterizeGridLine } from "./hallwayPainting";
 import { getFacilityWorldSignatures, type FacilityWorldSignatures } from "./facilityWorldSignature";
 import { characterRefFromKey, patientChartIdForCharacter, INSPECT_BOX_FADE_MS, INSPECT_BOX_VISIBLE_MS } from "./characterInspect";
 import { MapTouchGestures, type MapGesture, type TouchPoint } from "../mobile/map/gestures";
-import { transformPhoneCamera } from "../mobile/map/camera";
+import { transformPhoneCamera, type MapViewport } from "../mobile/map/camera";
 import { nearestTouchTarget, type TouchTarget } from "../mobile/map/picking";
 import { describeMobileCharacter, describeMobileRoom, type MobileMapSelection } from "../mobile/map/selection";
 import type { MobileBuildMapState } from "../mobile/build/types";
@@ -798,6 +798,7 @@ export class FacilityScene extends Phaser.Scene {
   private mobileGestures?: MapTouchGestures;
   private mobileInputSignature = "";
   private phoneBuildInput?: PhoneBuildMapInput;
+  private phoneLayoutViewport?: MapViewport;
   private mobileGhostInitialized = false;
   private mobileGhostKey = "";
   private mobileGhostFrameKey = "";
@@ -1807,8 +1808,9 @@ export class FacilityScene extends Phaser.Scene {
       this.cameraGestureUntil = 0;
       this.cameraPreferencePending = false;
     }
-    const width = Math.max(1, Math.floor(this.scale.width));
-    const height = Math.max(1, Math.floor(this.scale.height));
+    const viewport = this.projectionViewport;
+    const width = Math.max(1, Math.floor(viewport.width));
+    const height = Math.max(1, Math.floor(viewport.height));
     // Projections are immutable between state changes; gestures need no repeat
     // room/door scan. Forced asset/edit redraws still refresh the signature.
     if (force || this.signatureModel !== model) {
@@ -1823,7 +1825,7 @@ export class FacilityScene extends Phaser.Scene {
       !this.staticWorldPending && !this.crispZoomPending) return;
 
     if (campaignChanged || resized || projected || roomGeometryChanged || !this.renderedLayout) {
-      this.layout = this.calculateLayout(width, height);
+      this.setProjectedLayout(width, height);
       this.lastWidth = width;
       this.lastHeight = height;
       this.lastProjectionRequest = request;
@@ -1900,6 +1902,19 @@ export class FacilityScene extends Phaser.Scene {
         this.placementGhost = { ...this.placementGhost, ...this.evaluatePlacement(tileX, tileY) };
       }
       this.drawPlacementGhost();
+    }
+  }
+
+  private get projectionViewport(): MapViewport {
+    // Keep the projection used for the grab even if Build status resizes the canvas.
+    return this.phoneBuildInput?.holdsGhost && this.phoneLayoutViewport ? this.phoneLayoutViewport : this.scale;
+  }
+
+  private setProjectedLayout(width: number, height: number): void {
+    this.layout = this.calculateLayout(width, height);
+    if (this.bridge.mobileInput === true &&
+      (this.phoneLayoutViewport?.width !== width || this.phoneLayoutViewport.height !== height)) {
+      this.phoneLayoutViewport = { width, height };
     }
   }
 
@@ -4533,6 +4548,10 @@ export class FacilityScene extends Phaser.Scene {
     const model = this.bridge.viewModel;
     const before = this.worldSignatures;
     const next = getFacilityWorldSignatures(model, force ? undefined : before);
+    if (before && next.rooms.geometry !== before.rooms.geometry && this.signatureModel?.campaignId === model.campaignId) {
+      const previousModel = this.frozenCharacterModel ?? this.signatureModel;
+      if (previousModel) this.refreshTranslatedCharacters(previousModel, model);
+    }
     if (!this.doorPresentation || !before || this.signatureModel?.campaignId !== model.campaignId ||
         next.rooms.geometry !== before.rooms.geometry || next.doors.geometry !== before.doors.geometry) {
       this.doorPresentation = buildDoorPresentationIndex(model.rooms, model.doors ?? []);
@@ -4540,6 +4559,55 @@ export class FacilityScene extends Phaser.Scene {
     }
     this.signatureModel = model;
     this.worldSignatures = next;
+  }
+
+  /** Room geometry is published on both commit and Undo. A carried actor must
+   * take its new support position even while its pose and motion clock freeze. */
+  private refreshTranslatedCharacters(before: FacilityViewModel, after: FacilityViewModel): void {
+    const oldRooms = new Map(before.rooms.map(room => [room.instanceId, room]));
+    let translated = false;
+    for (const room of after.rooms) {
+      const old = oldRooms.get(room.instanceId);
+      if (!old) continue;
+      if ((old.orientation ?? 0) !== (room.orientation ?? 0)) return;
+      translated ||= old.tileX !== room.tileX || old.tileY !== room.tileY;
+    }
+    if (!translated) return;
+
+    type Actor = {
+      location?: GridPoint; path?: GridPoint[]; pathIndex?: number;
+      supportRoomInstanceId?: string; supportId?: string;
+    };
+    const samePoint = (a?: GridPoint, b?: GridPoint) => a?.x === b?.x && a?.y === b?.y;
+    const refresh = (key: string, actor: Actor, old?: Actor) => {
+      if (!old) return;
+      const relocated = !samePoint(old.location, actor.location) ||
+        old.supportRoomInstanceId !== actor.supportRoomInstanceId || old.supportId !== actor.supportId;
+      const routeChanged = old.pathIndex !== actor.pathIndex || old.path?.length !== actor.path?.length ||
+        (old.path !== actor.path && actor.path?.some((point, i) => !samePoint(point, old.path?.[i])));
+      if (relocated) {
+        this.characterMotionSnapshots.delete(key);
+        this.failedInspectorLocations.delete(key);
+      }
+      if (relocated || routeChanged) {
+        this.routeMotionTracks.delete(key);
+        this.characterSeatSettles.delete(key);
+      }
+    };
+    const refreshRows = <T extends Actor>(oldRows: readonly T[] | undefined, rows: readonly T[] | undefined, key: (actor: T) => string) => {
+      if (!oldRows?.length || !rows?.length) return;
+      const oldActors = new Map(oldRows.map(actor => [key(actor), actor]));
+      for (const actor of rows) {
+        const id = key(actor);
+        refresh(id, actor, oldActors.get(id));
+      }
+    };
+    refresh("character:founder", after.founder, before.founder);
+    refreshRows(before.staff, after.staff, actor => `character:staff:${actor.instanceId}`);
+    refreshRows(before.patients, after.patients, actor => `character:patient:${actor.instanceId}`);
+    refreshRows(before.serviceVisitors, after.serviceVisitors, actor => `character:service-visitor:${actor.actorId}`);
+    refreshRows(before.retailExternalActors, after.retailExternalActors, actor => `character:retail-${actor.actorKind}:${actor.instanceId}`);
+    refreshRows(before.inspectors, after.inspectors, actor => `character:inspector:${actor.instanceId}`);
   }
 
   private getDoorPresentationIndex(): DoorPresentationIndex {
@@ -8868,7 +8936,7 @@ export class FacilityScene extends Phaser.Scene {
     this.phoneBuildInput = new PhoneBuildMapInput(() => this.bridge.mobileBuild ?? null,
       // This adapter consumes screen touches, including the ghost's grab offset.
       () => ({ ...this.layout, columns: positiveGridSize(this.bridge.viewModel.gridColumns, 16),
-        rows: positiveGridSize(this.bridge.viewModel.gridRows, 10) }), () => this.bridge.viewModel.placement, () => this.scale);
+        rows: positiveGridSize(this.bridge.viewModel.gridRows, 10) }), () => this.bridge.viewModel.placement, () => this.projectionViewport);
     this.input.addPointer(1);
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
       if (pointer.button !== 0) return;
@@ -8997,8 +9065,10 @@ export class FacilityScene extends Phaser.Scene {
     if (placement && state.ghost && !this.isHallwayPlacementActive()) {
       const frameKey = JSON.stringify([ghostKey, placement.width, placement.height, this.scale.width, this.scale.height]);
       if (frameKey !== this.mobileGhostFrameKey) {
-        this.mobileGhostFrameKey = frameKey; // applyCamera projects synchronously.
-        this.applyCamera(framePhoneGhost(this.cameraView, model, this.scale, state.ghost, placement));
+        this.mobileGhostFrameKey = frameKey;
+        if (!this.phoneBuildInput?.holdsGhost) {
+          this.applyCamera(framePhoneGhost(this.cameraView, model, this.scale, state.ghost, placement));
+        }
       }
     }
     const signature = JSON.stringify([state.ghost, state.hallway?.cells, state.doors, state.selectedDoorId,
@@ -9032,7 +9102,7 @@ export class FacilityScene extends Phaser.Scene {
     if (!drag) return;
     const shift = phoneGhostEdgePan(drag.point, this.scale, delta);
     if (!shift.x && !shift.y) return;
-    this.applyCamera(transformPhoneCamera(this.cameraView, this.bridge.viewModel, this.scale,
+    this.applyCamera(transformPhoneCamera(this.cameraView, this.bridge.viewModel, this.projectionViewport,
       { x: 0, y: 0 }, shift), true);
     this.phoneBuildInput?.move(drag.id, drag.point);
   }
@@ -9541,7 +9611,8 @@ export class FacilityScene extends Phaser.Scene {
     this.lastRequestedCameraSignature = `${this.bridge.viewModel.campaignId ?? ""}:${facilityCameraSignature(this.requestedCamera)}`;
     this.cameraCampaignId = this.bridge.viewModel.campaignId;
     this.cameraView = camera;
-    this.layout = this.calculateLayout(Math.max(1, Math.floor(this.scale.width)), Math.max(1, Math.floor(this.scale.height)));
+    const viewport = this.projectionViewport;
+    this.setProjectedLayout(Math.max(1, Math.floor(viewport.width)), Math.max(1, Math.floor(viewport.height)));
     this.cameraGestureUntil = gestureUntil ?? this.cameraNow() + CAMERA_ZOOM_SETTLE_MS;
     this.crispZoomPending = this.layout.tileSize !== this.worldLayout.tileSize;
     this.syncRetainedCamera();

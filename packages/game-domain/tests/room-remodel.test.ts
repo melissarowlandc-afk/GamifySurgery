@@ -266,24 +266,25 @@ describe("room carries contents and atomic blueprint", () => {
     expect(actor.phase).toBe("stationary"); expect(actor.path).toEqual([actor.location]);
   });
 
-  it.each(["active_action_required", "active_pending_result"] as const)("blocks genuine patient %s work", lifecycle => {
+  it.each(["active_action_required", "active_pending_result"] as const)("moves the room with genuine patient %s work", lifecycle => {
     const { state, room, start, patient } = fixture(); patient.lifecycle = lifecycle; patient.assignedRoomInstanceId = room.id; patient.patientLocation = start;
     if (lifecycle === "active_pending_result") patient.pendingResult = { operationId: "test", gateId: "test", originatingNodeIndex: 0, resultTypeId: "test",
       pendingLabel: "test", resultNarrative: "test", routeId: "test", routeDisplayName: "test", scheduledAtTick: 0,
       serviceDurationTicks: 10, durationTicks: 10, dueTick: 10, deliveredAtTick: null, offsiteReturnStartedAtTick: null,
       offsiteTravel: null, patientTravel: null, patientRemainsOnsite: true };
     state.encounters[patient.id] = patient;
-    expect(move(state).operationReceipts.move).toMatchObject({ status: "rejected", message: "Wait for every character and reserved route to clear this room before moving it." });
-    expect(move(state).rooms).toEqual(state.rooms);
+    const moved = move(state);
+    expect(moved.operationReceipts.move).toMatchObject({ status: "applied" });
+    expect(moved.rooms).toEqual(state.rooms.map(candidate => candidate.id === room.id ? { ...candidate, x: 35 } : candidate));
   });
 
-  it("blocks an in-progress service reservation even when its actor is elsewhere", () => {
+  it("moves an in-progress service reservation while its actor is elsewhere", () => {
     const { state, room } = fixture();
     state.serviceOperations.push({ id: "service", status: "in_service", reservedRoomInstanceIds: [room.id], location: null } as ServiceOperationState);
-    expect(move(state).operationReceipts.move?.status).toBe("rejected");
+    expect(move(state).operationReceipts.move?.status).toBe("applied");
   });
 
-  it("blocks an offsite test actively leaving its origin, then allows that idle room while the patient is away", () => {
+  it("allows moving an offsite test origin both during departure and while the patient is away", () => {
     const { state, room, start, patient } = fixture();
     patient.lifecycle = "active_pending_result"; patient.patientLocation = start; patient.assignedRoomInstanceId = room.id;
     const outside = { x: -2, y: context.balanceRelease.facility.gridHeight }, frontDesk = state.rooms.find(row => row.roomDefinitionId === "room.front_desk")!;
@@ -294,7 +295,7 @@ describe("room carries contents and atomic blueprint", () => {
       offsiteTravel: { version: "offsite-patient-travel.v1", direction: -1, outboundPath: [start, outside], returnPath: [outside, home],
         tilesPerTick: 1, outboundStartTick: 0, outboundArrivalTick: 2, returnStartTick: 18, returnArrivalTick: 20 } };
     state.encounters[patient.id] = patient;
-    expect(move(state).operationReceipts.move?.status).toBe("rejected");
+    expect(move(state).operationReceipts.move?.status).toBe("applied");
     state.facilityTick = 3; patient.patientLocation = null; patient.assignedRoomInstanceId = null; patient.patientMovement = null;
     const before = structuredClone(patient.pendingResult), next = move(state);
     expect(next.operationReceipts.move?.status).toBe("applied");
@@ -302,7 +303,7 @@ describe("room carries contents and atomic blueprint", () => {
     expect(next.learningHistories).toEqual(state.learningHistories);
   });
 
-  it("retains an active terminal-order travel fence after the chart resolves, without fencing a queued forecast", () => {
+  it("allows a move during active, queued or completed terminal-order travel after the chart resolves", () => {
     const { state, room, start, patient } = fixture();
     patient.lifecycle = "resolved_summary_available"; patient.pendingResult = null;
     // This pure predicate needs only the persisted phase execution witness;
@@ -310,7 +311,7 @@ describe("room carries contents and atomic blueprint", () => {
     patient.terminalTestOrder = { diagnosticTiming: { phases: [{ status: "active", kind: "patient_departure", resource: null,
       forecast: { patientPath: [start, { x: -2, y: context.balanceRelease.facility.gridHeight }] } }] } } as NonNullable<typeof patient.terminalTestOrder>;
     state.encounters[patient.id] = patient;
-    expect(move(state).operationReceipts.move?.status).toBe("rejected");
+    expect(move(state).operationReceipts.move?.status).toBe("applied");
     patient.terminalTestOrder.diagnosticTiming!.phases[0]!.status = "queued";
     expect(move(state).operationReceipts.move?.status).toBe("applied");
     patient.terminalTestOrder.diagnosticTiming!.phases[0]!.status = "completed";

@@ -37,11 +37,11 @@ const BASE_FINGERPRINTS = {
     },
   },
   "room move": {
-    movement: "5f24da2ebeea4c5848cf1da1151755557c072bed31304d28efb45abf4c21fd7c",
+    movement: "e62390c2f7ce0523960ef3acc8e2a4bed8284f04f61f8ed62d8a9aad91816087",
     receiptsAndEvents: "9ffc44325f522ef24f3a6d110d9d67828603f74df10b55ab56b0a6cc795176f7",
     format3State: {
-      "release 56": "ac8270c249435c75d6cb906a06ac533a0eddcf1953490b5cbddff945048bb3ff",
-      "shared tree": "ba9644c9f709b5e47f54880025314ed2a71395d79e54eea86db1b6b8eb65e6a7",
+      "release 56": "f1cf01346ede1699fdf18ea0abc2724ed1556aaf69bba501b8ce52d2919fcac5",
+      "shared tree": "0197b299ae2edc1bcd20f508d7d8edc1d950ee7cf770ddb02542e84ace2de578",
     },
   },
   "room rotation": {
@@ -177,8 +177,8 @@ describe("staff movement in a busy clinic at 4x", () => {
         expect(navigable(edited, SHARED_ROOM)).not.toContainEqual(CLEARED_TILE);
         break;
       case "room move":
-        expect(roomById(edited, ROTATED_ROOM)).toMatchObject({ x: 10, y: 24, orientation: 270 });
-        expect(employeeById(edited, ROTATED_STAFF).location).toEqual({ x: 10, y: 26 });
+        expect(roomById(edited, ROTATED_ROOM)).toMatchObject({ x: 32, y: 24, orientation: 270 });
+        expect(employeeById(edited, ROTATED_STAFF).location).toEqual({ x: 32, y: 26 });
         break;
       case "room rotation":
         expect(roomById(edited, ROTATED_ROOM)).toMatchObject({ x: 15, y: 24, orientation: 0 });

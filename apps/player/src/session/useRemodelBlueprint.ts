@@ -26,7 +26,7 @@ export function useRemodelBlueprint(input: {
   useLayoutEffect(reset, [input.state.campaignId, reset]);
   const stage = useCallback((step: RoomRemodelStep): boolean => {
     if (!active || !current.current.buildMode || applying.current) return false;
-    const reason = roomRemodelSelectionReason(current.current.getState(), step.roomId);
+    const reason = roomRemodelSelectionReason(current.current.getState(), step.roomId, step.orientation);
     if (reason) { showCommandProblem(reason, "rejection"); current.current.announce(reason); return false; }
     const room = current.current.getState().rooms.find(row => row.id === step.roomId);
     if (!room || !getRoomDefinition(room.roomDefinitionId) || !Number.isSafeInteger(step.x) || !Number.isSafeInteger(step.y)) {
@@ -38,11 +38,12 @@ export function useRemodelBlueprint(input: {
   }, [active]);
   const editRoom = useCallback((id: string) => {
     if (!active || applying.current) return;
-    const reason = roomRemodelSelectionReason(current.current.getState(), id);
+    const staged = draft.current.find(row => row.roomId === id);
+    const reason = roomRemodelSelectionReason(current.current.getState(), id, staged?.orientation);
     if (reason) { showCommandProblem(reason, "rejection"); current.current.announce(reason); return; }
     const room = current.current.getState().rooms.find(row => row.id === id);
     if (!room || !getRoomDefinition(room.roomDefinitionId)) { current.current.announce("That room is no longer available."); return; }
-    current.current.edit(id, draft.current.find(row => row.roomId === id) ?? { roomId: id, x: room.x, y: room.y, orientation: room.orientation });
+    current.current.edit(id, staged ?? { roomId: id, x: room.x, y: room.y, orientation: room.orientation });
   }, [active]);
   const preview = useMemo(() => active ? remodelBlueprintPreview(input.state, steps) : { valid: false, reason: null, invalidRoomIds: [], ghosts: [] }, [input.state, active, steps]);
   const names = useMemo(() => active ? letteredRoomNames(input.state.rooms, id => getRoomDefinition(id)?.displayName ?? id) : new Map<string, string>(), [active, input.state.rooms]);

@@ -184,7 +184,7 @@ export function editClinic(state: GameState, edit: Edit): GameState {
       next = apply(next, "edit.door", { type: "REMOVE_DOOR", doorId: SHARED_DOOR });
       break;
     case "room move":
-      next = apply(next, "edit.move", { type: "MOVE_ROOM", roomId: ROTATED_ROOM, x: 10, y: 24 });
+      next = apply(next, "edit.move", { type: "MOVE_ROOM", roomId: ROTATED_ROOM, x: 32, y: 24 });
       break;
     case "room rotation":
       next = apply(next, "edit.rotate", { type: "ROTATE_ROOM", roomId: ROTATED_ROOM });

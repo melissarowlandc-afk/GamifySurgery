@@ -1,6 +1,7 @@
 import { applyRoomRemodel, remodelFounderReturnPath, ROOM_REMODEL_FOUNDER_RETURN, roomHasActiveRemodelWork, validateRoomRemodelPlan } from "./room-remodel";
 import { cloneCommandState } from "./commandStateClone";
-import { deferPendingForTravelDelay, doorEditedWhilePaused, getBuildExitAccessValidation, reconcileDoorRoutes } from "./door-route-repair";
+import { deferPendingForTravelDelay, doorEditedWhilePaused, getBuildExitAccessValidation, latestRoomTranslationTick, reconcileDoorRoutes,
+  roomTranslatedWhilePaused, TRANSLATION_PLAN_EVENT_PREFIX } from "./door-route-repair";
 export { getBuildExitAccessValidation } from "./door-route-repair";
 import { founderConsultClockKey, founderProcedureConsultPath, procedureConsultKind, reconcileFounderConsultSources, selectProcedureConsult, sourceConsultOperation } from "./founder-consults";
 import { procedureCaseRequiresSource } from "./procedure-context";
@@ -5019,6 +5020,7 @@ function reconcileFrozenPatientTravel(
   original: GameState,
   next: GameState,
   context: DomainContext,
+  honorBoundReturn = false,
 ): void {
   const preAdvanceTick = original.facilityTick;
   for (const encounter of Object.values(next.encounters)) {
@@ -5047,7 +5049,8 @@ function reconcileFrozenPatientTravel(
       : originalTravel.serviceCompletionTick;
     const elapsedTiles = Math.max(0, preAdvanceTick - legStartTick) * speed;
     const sourceIndex = Math.min(sourcePath.length - 1, elapsedTiles);
-    const intendedTarget = outbound
+    let boundReturnRoomId: string | undefined;
+    let intendedTarget = outbound
       ? (() => {
           const room = next.rooms.find(
             (candidate) => candidate.id === travel.destinationRoomInstanceId,
@@ -5066,7 +5069,10 @@ function reconcileFrozenPatientTravel(
       : (() => {
           const frozenTarget = originalTravel.returnPath.at(-1) ?? null;
           if (!frozenTarget) return null;
-          if (!protectedCareRoomAtPoint(next, context, frozenTarget)) {
+          const room = protectedCareRoomAtPoint(next, context, frozenTarget);
+          if (!room) return frozenTarget;
+          if (honorBoundReturn && room.id === travel.originRoomInstanceId && latestRoomTranslationTick(original) >= pending.scheduledAtTick) {
+            boundReturnRoomId = room.id;
             return frozenTarget;
           }
           const entrance = getPublicEntrance(next, context);
@@ -5076,17 +5082,27 @@ function reconcileFrozenPatientTravel(
         })();
     if (!intendedTarget) continue;
 
-    const allowedRooms = outbound
-      ? new Set([travel.destinationRoomInstanceId])
-      : new Set<string>();
+    const allowedRoom = outbound ? travel.destinationRoomInstanceId : boundReturnRoomId;
+    const allowedRooms = new Set(boundReturnRoomId
+      ? [boundReturnRoomId, travel.destinationRoomInstanceId]
+      : allowedRoom ? [allowedRoom] : []);
     const remaining = sourcePath.slice(sourceIndex);
-    const availableContinuation = findCareAwareFacilityPath(
+    let availableContinuation = findCareAwareFacilityPath(
       next,
       context,
       projected,
       intendedTarget,
       allowedRooms,
     );
+    if (boundReturnRoomId && !availableContinuation.length) {
+      const entrance = getPublicEntrance(next, context);
+      if (entrance) {
+        travel.originRoomInstanceId = entrance.room.id;
+        intendedTarget = entrance.inside;
+        allowedRooms.clear();
+        availableContinuation = findCareAwareFacilityPath(next, context, projected, intendedTarget, allowedRooms);
+      }
+    }
     const cachedLegIsSafe =
       availableContinuation.length > 0 &&
       frozenPathIsContiguous(remaining) &&
@@ -8395,7 +8411,7 @@ function reduceAdvanceTick(
   next.facilityTick += 1;
   reconcileFounderConsultSources(next);
   reconcileClinicConsultClosures(next, context);
-  reconcileFrozenPatientTravel(state, next, context);
+  reconcileFrozenPatientTravel(state, next, context, true);
   const founderActivity = next.environment.founderActivity;
   if (founderActivity) {
     const allowedFounderRooms = new Set<string>();
@@ -8489,6 +8505,10 @@ function reduceAdvanceTick(
     const allowedRooms = new Set<string>();
     if (movement.destinationRoomInstanceId && (
       movement.kind === "walking_to_care" ||
+      ((movement.kind === "returning_from_offsite_testing" || movement.kind === "returning_from_onsite_service") &&
+        (encounter.pendingResult?.patientTravel?.originRoomInstanceId === movement.destinationRoomInstanceId ||
+         encounter.pendingResult?.diagnosticTiming || encounter.terminalTestOrder?.diagnosticTiming ||
+         encounter.testOnlyContinuation?.diagnosticTiming || encounter.stagedResultOrder?.diagnosticTiming)) ||
       encounter.pendingResult?.patientTravel?.destinationRoomInstanceId ===
         movement.destinationRoomInstanceId ||
       next.serviceOperations.some((operation) =>
@@ -9574,13 +9594,6 @@ function reduceMoveRoom(
   ) {
     return rejectCommand(state, command, "Choose a valid grid location.");
   }
-  if (roomHasActiveRemodelWork(state, room, context)) {
-    return rejectCommand(
-      state,
-      command,
-      "Wait for every character and reserved route to clear this room before moving it.",
-    );
-  }
   const candidate: PlacedRoom = {
     ...room,
     x: command.x,
@@ -9614,7 +9627,7 @@ function reduceMoveRoom(
     return rejectCommand(state, command, "The room overlaps an existing room.");
   }
   const next = cloneCommandState(state);
-  reconcileFrozenPatientTravel(applyRoomRemodel(next, [{ roomId: room.id, x: command.x, y: command.y, orientation: room.orientation }], context), next, context);
+  applyRoomRemodel(next, [{ roomId: room.id, x: command.x, y: command.y, orientation: room.orientation }], context);
   appendEvent(next, {
     id: `event.room-moved.${room.id}.${command.operationId}`,
     type: "room_moved",
@@ -9717,9 +9730,11 @@ function reduceRemodelPlan(
   const validation = validateRoomRemodelPlan(state, command.rooms, context);
   if (!validation.valid) return rejectCommand(state, command, validation.reason ?? "This remodel plan is unavailable.");
   const next = cloneCommandState(state);
-  reconcileFrozenPatientTravel(applyRoomRemodel(next, command.rooms, context), next, context);
+  const frozenTravel = applyRoomRemodel(next, command.rooms, context);
+  const translated = frozenTravel === next;
+  if (!translated) reconcileFrozenPatientTravel(frozenTravel, next, context);
   appendEvent(next, {
-    id: `event.room-remodeled.${command.operationId}`, type: "room_moved",
+    id: `${translated ? TRANSLATION_PLAN_EVENT_PREFIX : "event.room-remodeled."}${command.operationId}`, type: "room_moved",
     facilityTick: next.facilityTick, encounterId: null,
     message: "Remodel applied. Check its doors before returning to play.", priority: "informational",
   });
@@ -11111,11 +11126,16 @@ function reduceGameCommand(
       return recordReceipt(next, command, "applied", "Finish report acknowledged. The clinic stays open for repeat inspections.");
     }
     case "SET_PAUSED": {
-      if (!command.paused && doorEditedWhilePaused(state)) {
+      const resumeTranslation = !command.paused && roomTranslatedWhilePaused(state);
+      if (!resumeTranslation && !command.paused && doorEditedWhilePaused(state)) {
         const access = getBuildExitAccessValidation(state, context);
         if (!access.valid) return rejectCommand(state, command, access.reason!);
       }
       const next = cloneCommandState(state);
+      if (resumeTranslation) {
+        const access = getBuildExitAccessValidation(next, context, true);
+        if (!access.valid) return rejectCommand(state, command, access.reason!);
+      }
       next.paused = command.paused;
       return recordReceipt(
         next,
