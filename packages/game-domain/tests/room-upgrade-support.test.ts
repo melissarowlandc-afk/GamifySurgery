@@ -7,6 +7,7 @@ import {
   type RoomUpgradeLevel,
 } from "../src";
 import { addTrainingEmployee, advanceTrainingMinutes, reachTrainingStage, trainingFixture } from "./employee-training-fixtures";
+import { legacySave, until } from "./staff-welfare.fixture";
 
 const levels = [1, 2, 3, 4, 5] as const;
 const supportMinutes = [30, 27, 24, 21, 18];
@@ -97,6 +98,13 @@ function breakFixture(level: RoomUpgradeLevel = 1): GameState {
   return state;
 }
 
+// Morale/pay design 188–191: this shift-zero recovery draw is due at minute 12.
+// The room reward and reload tests start from the actual accepted task.
+function startBreak(state: GameState): GameState {
+  return until({ ...legacySave(state), campaignSeed: "t0b.upgrade.82" }, 13,
+    current => employee(current, "employee.break").facilityTask?.kind === "take_break", "scheduled upgrade-room break");
+}
+
 describe("accepted room upgrades in actual support work", () => {
   it.each(levels)("repairs use only the actual home workshop at Level %s", (level) => {
     const state = repairFixture(level);
@@ -156,8 +164,7 @@ describe("accepted room upgrades in actual support work", () => {
   });
 
   it.each(levels)("a completed break freezes one actual room's Level %s gain", (level) => {
-    let state = breakFixture(level);
-    support(state);
+    let state = startBreak(breakFixture(level));
     expect(employee(state, "employee.break").facilityTask).toMatchObject({ kind: "take_break", workMinutesRemaining: 15,
       roomUpgradeBreakBenefit: { roomInstanceId: "room.break.used", upgradeLevel: level, moraleGain: 5 + 2 * (level - 1) } });
     state.rooms.find((candidate) => candidate.id === "room.break.used")!.upgradeLevel = 5;
@@ -362,7 +369,7 @@ describe("support clocks, completion witnesses and legacy compatibility", () => 
     "ADVANCE_TICK advances %s once per minute and completes its effect exactly once", (kind) => {
       let state = kind === "take_break" ? breakFixture() : kind === "repair_room" ? repairFixture() : qiFixture();
       const id = kind === "take_break" ? "employee.break" : kind === "repair_room" ? "employee.repair" : "employee.surgeon";
-      state = tick(state);
+      state = kind === "take_break" ? startBreak(state) : tick(state);
       expect(employee(state, id).facilityTask).toMatchObject({ kind, workMinutesRemaining: kind === "take_break" ? 15 : 30 });
       seated(state, id);
       employee(state, id).facilityTask!.workMinutesRemaining = 2;
@@ -457,9 +464,7 @@ describe("support clocks, completion witnesses and legacy compatibility", () => 
   });
 
   it("clamps completed break and daily coffee gains at 100", () => {
-    const breakState = breakFixture(5);
-    support(breakState); // Accept while below 100 morale; an in-flight gain still clamps.
-    employee(breakState, "employee.break").morale = 99;
+    const breakState = legacySave(startBreak(breakFixture(5)), { moods: { "employee.break": 99 } });
     support(breakState, 45);
     expect(employee(breakState, "employee.break").morale).toBe(100);
     let coffeeState = fixture();
@@ -513,8 +518,7 @@ describe("support clocks, completion witnesses and legacy compatibility", () => 
     repairState = tick(repairState);
     expect(employee(repairState, repairer.id).facilityTask?.workMinutesRemaining).toBe(9);
     expect(employee(repairState, repairer.id).facilityTask?.roomUpgradeWork).toBeUndefined();
-    let breakState = breakFixture();
-    support(breakState);
+    let breakState = startBreak(breakFixture());
     delete employee(breakState, "employee.break").facilityTask!.roomUpgradeBreakBenefit;
     breakState.rooms.find((candidate) => candidate.id === "room.break.used")!.upgradeLevel = 5;
     breakState = reload(breakState);
@@ -579,7 +583,7 @@ describe("strict optional support save contracts", () => {
   });
 
   it("refuses a malformed frozen break gain and never permits fractions on unmarked legacy task work", () => {
-    const state = breakFixture(2); support(state);
+    const state = startBreak(breakFixture(2));
     const raw = JSON.parse(serializeGameState(state));
     raw.employees[0].facilityTask.roomUpgradeBreakBenefit.moraleGain = 99;
     expect(() => deserializeGameState(JSON.stringify(raw))).toThrow("saved room upgrade break benefit");

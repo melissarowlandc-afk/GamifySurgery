@@ -1,4 +1,5 @@
 import { observeInspectionReceipt } from "./facility-inspection";
+import { employeeCanStartOptionalWork, wakeEmployeeExit } from "./employee-exit";
 import {
   DIAGNOSTIC_READING_WORKSTATIONS,
   RADIOLOGIST_IN_HOUSE_INCOME_LINE_ID,
@@ -115,7 +116,12 @@ export function getActiveOutsideRadiologyReads(state: GameState, context: Domain
 
 function finishOutsideRead(state: GameState, read: OutsideRadiologyRead, context: DomainContext): void {
   creditRadiologistRead(state, "outside", `income.outside-read.${read.sequence}`, read.employeeId, read.fee, context);
+  releaseOutsideRead(state, read);
+}
+
+function releaseOutsideRead(state: GameState, read: OutsideRadiologyRead): void {
   state.outsideRadiologyReads = state.outsideRadiologyReads?.filter((entry) => entry !== read);
+  wakeEmployeeExit(state, read.employeeId);
 }
 
 /** At most one observing minute may delay a center study. Longer work is unpaid. */
@@ -125,9 +131,10 @@ export function prepareRadiologistForInHouseRead(state: GameState, employeeId: s
   if (canContinue(state, read, context)) {
     const remaining = outsideReadEndsAtTick(read) - state.facilityTick;
     if (remaining <= 0) { finishOutsideRead(state, read, context); return true; }
-    if (remaining <= RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes) return false;
+    const employee = state.employees.find((entry) => entry.id === employeeId)!;
+    if (!employeeCanStartOptionalWork(employee) || remaining <= RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes) return false;
   }
-  state.outsideRadiologyReads = state.outsideRadiologyReads?.filter((entry) => entry !== read);
+  releaseOutsideRead(state, read);
   return true;
 }
 
@@ -136,7 +143,9 @@ export function getOutsideReadPriorityEnd(state: GameState, employeeId: string, 
   const read = state.outsideRadiologyReads?.find((entry) => entry.employeeId === employeeId);
   if (!read || !canContinue(state, read, context)) return null;
   const end = outsideReadEndsAtTick(read);
-  return end > state.facilityTick && end - state.facilityTick <= RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes ? Math.ceil(end) : null;
+  const employee = state.employees.find((entry) => entry.id === employeeId)!;
+  return end > state.facilityTick && (!employeeCanStartOptionalWork(employee) ||
+    end - state.facilityTick <= RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes) ? Math.ceil(end) : null;
 }
 
 function hasQueuedCenterRead(state: GameState, employee: EmployeeState): boolean {
@@ -169,7 +178,7 @@ export function advanceOutsideRadiologyReads(state: GameState, context: DomainCo
   for (const read of [...state.outsideRadiologyReads ?? []]) {
     const employee = state.employees.find((entry) => entry.id === read.employeeId);
     if (!employee || !canContinue(state, read, context) || state.facilityTick - read.lastObservedAtFacilityTick > 1) {
-      state.outsideRadiologyReads = state.outsideRadiologyReads?.filter((entry) => entry !== read);
+      releaseOutsideRead(state, read);
       continue;
     }
     read.lastObservedAtFacilityTick = state.facilityTick;
@@ -177,8 +186,9 @@ export function advanceOutsideRadiologyReads(state: GameState, context: DomainCo
     if (end <= state.facilityTick) {
       finishOutsideRead(state, read, context);
       continuousStarts.set(employee.id, end);
-    } else if (hasQueuedCenterRead(state, employee) && end - state.facilityTick > RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes) {
-      state.outsideRadiologyReads = state.outsideRadiologyReads?.filter((entry) => entry !== read);
+    } else if (employeeCanStartOptionalWork(employee) && hasQueuedCenterRead(state, employee) &&
+      end - state.facilityTick > RADIOLOGIST_READ_INCOME.finishOutsideBeforeInHouseMaximumMinutes) {
+      releaseOutsideRead(state, read);
     }
   }
   // Starting again at the prior exact endpoint keeps fractional work continuous.
@@ -186,6 +196,7 @@ export function advanceOutsideRadiologyReads(state: GameState, context: DomainCo
   for (const employee of state.employees) {
     if ((!startNewWork && !continuousStarts.has(employee.id)) ||
       state.outsideRadiologyReads?.some((read) => read.employeeId === employee.id) ||
+      !employeeCanStartOptionalWork(employee) ||
       !isRadiologistAvailableForOutsideRead(state, employee, context) || hasQueuedCenterRead(state, employee)) continue;
     (state.outsideRadiologyReads ??= []).push(createOutsideRead(state, employee, context, continuousStarts.get(employee.id) ?? state.facilityTick));
   }

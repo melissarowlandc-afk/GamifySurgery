@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 import { advanceEmployeeMovement, advanceLevelThreeSupport, advancePatientAmenityTrips, getAverageEffectiveStaffMorale,
-  deserializeGameState, serializeGameState, PROTOTYPE_DOMAIN_CONTEXT } from "@gamify-surgery/game-domain";
+  deserializeGameState, gameReducer, serializeGameState, PROTOTYPE_DOMAIN_CONTEXT } from "@gamify-surgery/game-domain";
 import { createLevelFiveStateQaContext, createLevelFiveStateQaState } from "../../../../tests/fixtures/level-five-state";
 import { prepareLevelFiveQaProfile } from "../../../../tools/qa/level-five-state-bootstrap";
 import { createFreshProfile } from "./prototypeStorage";
@@ -20,9 +20,21 @@ const context = createLevelFiveStateQaContext();
 afterEach(() => { PROTOTYPE_DOMAIN_CONTEXT.balanceRelease = original; });
 function fixture() { PROTOTYPE_DOMAIN_CONTEXT.balanceRelease = context.balanceRelease; return createLevelFiveStateQaState("support", context); }
 
+function withGymOffers(opening: ReturnType<typeof fixture>) {
+  // The support fixture starts on minute 100. This seed offers breaks at 101 and 102.
+  let state = gameReducer({ ...opening, campaignSeed: "t0b.gym-pair.7039" }, {
+    type: "SET_PAUSED", paused: false, operationId: "support.view.play",
+  }, context);
+  for (const minute of [101, 102]) {
+    state = gameReducer(state, { type: "ADVANCE_TICK", operationId: "support.view.tick." + minute }, context);
+  }
+  expect(state.facilityTick).toBe(102);
+  return state;
+}
+
 describe("M3 shared support presentation on desktop and phone", () => {
   it("renders the same room benefits, upgrade scope and occupied support counts in both Manage presentations", () => {
-    const state = fixture(), view = createPrototypePlayerView(state, null, false, null), support = view.serviceIncome.levelFiveSupport;
+    const state = withGymOffers(fixture()), view = createPrototypePlayerView(state, null, false, null), support = view.serviceIncome.levelFiveSupport;
     expect(support).toMatchObject({ gymBreakCount: 2, gardenRestCount: 2 });
     expect(view.serviceIncome.levelThreeSupport!.staffOnBreakCount).toBe(2);
     for (const mobile of [false, true]) {
@@ -79,12 +91,12 @@ describe("M3 shared support presentation on desktop and phone", () => {
       }
     }
     expect(observedGardenSeats).toBe(true);
-    const staffState = fixture(); staffState.encounters = {}; staffState.patientAmenityTrips = [];
+    let staffState = fixture(); staffState.encounters = {}; staffState.patientAmenityTrips = [];
     for (const employee of staffState.employees) {
       employee.morale = 60; employee.facilityTask = null;
       employee.path = [{ ...employee.location }]; employee.pathIndex = 0;
     }
-    advanceLevelThreeSupport(staffState, context);
+    staffState = withGymOffers(staffState);
     for (let i = 0; i < 80 && staffState.employees.some(employee => employee.pathIndex < employee.path.length - 1); i++) {
       staffState.facilityTick++; advanceLevelThreeSupport(staffState, context); advanceEmployeeMovement(staffState, context);
     }

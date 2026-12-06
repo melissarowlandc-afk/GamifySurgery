@@ -1,6 +1,8 @@
 import { withSettledStateQueries } from "./settledStateQueries";
 import { getEndoscopySetupAccess } from "./endoscopy-setup";
 import { getEmployeeEffectiveMorale } from "./level-five-support";
+import { paidExitWouldLoseCoverage } from "./employee-exit";
+import { applyEmployeePayChange, settleStaffPay } from "./staff-welfare";
 import {
   GUIDANCE_TIP_CATALOG, GUIDANCE_TIP_POLICY, SERVICE_INCOME_CATALOG,
   PROTOTYPE_ALERT_SCHEDULING,
@@ -29,6 +31,7 @@ import { getFunctionalScheduledEndoscopyCapacity, getFunctionalScheduledAmbulato
 import { progressionMetricGuidance, progressionRemedyHasLiveCondition } from "./guidance-progression";
 import type { DomainContext, GameState, EmployeeState, DiagnosticResourceRequirement, DiagnosticOrderPhase, DoorState, PlacedRoom } from "./types";
 import type { GuidanceTipAction, GuidanceTipCandidate, GuidanceTipsState } from "./guidance-tip-types";
+import { operatingDayMinutes } from "./alert-cadence";
 import { guidanceTopicsForTip, recordGuidanceTopicExposure } from "./guidance-topics";
 import { staffStillEligibleEntries } from "./characterStillCatalog";
 import { APP_APPOINTMENT_INCOME_LINE_IDS, getAppAppointmentHomes } from "./app-appointments";
@@ -37,6 +40,35 @@ const moneyFormatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2
 const money = (value: number) => `$${moneyFormatter.format(value)}`;
 const ongoing = (status: string) => !["completed", "cancelled", "abandoned"].includes(status);
 const keyPoint = (point: { x: number; y: number }) => `${point.x},${point.y}`;
+
+/** Settle old terms for this employee, then price the same morale change as the salary command. */
+export function previewEmployeeSalaryMorale(state: GameState, employee: EmployeeState, salary: number, context: DomainContext): number {
+  const role = getStaffRoleDefinition(employee.staffRoleDefinitionId, context);
+  if (!role || salary === employee.salaryPerExpenseInterval) return getEmployeeEffectiveMorale(state, employee);
+  const subject = { ...employee };
+  const preview = { ...state, employees: [subject] };
+  settleStaffPay(preview, context);
+  applyEmployeePayChange(preview, subject, salary, role, context);
+  return getEmployeeEffectiveMorale(preview, subject);
+}
+
+export function readEmployeeNoticeStatus(state: GameState, employee: EmployeeState, morale: number, context: DomainContext) {
+  const notice = employee.resignationNotice;
+  if (!notice) return undefined;
+  const [atTick, phase] = notice;
+  if (phase === 2) return { atTick, status: "unpaid_exit" } as const;
+  if (phase === 1) {
+    const status = paidExitWouldLoseCoverage(state, employee, context) ? "protected" : "paid_exit";
+    return { atTick, status } as const;
+  }
+  const day = operatingDayMinutes(context);
+  const policy = context.balanceRelease.staffWelfare.resignation;
+  const firstFullShift = Math.ceil(atTick / day);
+  const shiftsLeft = Math.max(0, firstFullShift + policy.noticeShifts - Math.max(firstFullShift, Math.floor(state.facilityTick / day)));
+  if (morale > policy.warningMorale) return { atTick, status: "recovering" } as const;
+  if (!shiftsLeft && morale <= policy.riskMorale) return { atTick, status: "at_risk" } as const;
+  return { atTick, status: "unhappy", shiftsLeft } as const;
+}
 
 export function createGuidanceTipsState(tick: number): GuidanceTipsState {
   return { version: "guidance-tips.v1", initializedAtTick: tick, introductoryCompletedAtTick: null,
@@ -707,12 +739,57 @@ function indexRootSignatureInputs(state: GameState) {
   return { facility, byRoom, byDefinition, employees, evsWorkers, evsClosets, employeeRoots, roomRoots };
 }
 
-function rootSignature(state: GameState, inputs: ReturnType<typeof indexRootSignatureInputs>, rootKey: string): string {
+type EmployeeFingerprint = {
+  salary: number;
+  level: number;
+  training: boolean;
+  praisedAt: number | null;
+  breakAt: number | null;
+  signature: string;
+};
+type EmployeeFingerprintScope = {
+  prior: ReadonlyMap<string, EmployeeFingerprint>;
+  breaks?: ReadonlyMap<string, number>;
+  updated?: Map<string, EmployeeFingerprint>;
+};
+const emptyEmployeeFingerprints: ReadonlyMap<string, EmployeeFingerprint> = new Map();
+const employeeFingerprints = new WeakMap<GameState, ReadonlyMap<string, EmployeeFingerprint>>();
+const changedBreakStamps = new WeakMap<GameState, Map<string, number>>();
+
+export function inheritGuidanceEmployeeFingerprints(before: GameState | undefined, after: GameState): void {
+  const fingerprints = before && employeeFingerprints.get(before);
+  if (fingerprints) employeeFingerprints.set(after, fingerprints);
+  else employeeFingerprints.delete(after);
+}
+
+export function recordGuidanceBreakStamp(state: GameState, employeeId: string): void {
+  // The support task has just recorded the authoritative attempt on this state.
+  // A state that already has observations must discard them if edited in place.
+  employeeFingerprints.delete(state);
+  let changes = changedBreakStamps.get(state);
+  if (!changes) changedBreakStamps.set(state, changes = new Map());
+  changes.set(employeeId, state.facilityTick);
+}
+
+function employeeRootSignature(employee: EmployeeState | undefined, scope?: EmployeeFingerprintScope): string {
+  if (!employee) return "null";
+  const { id, salaryPerExpenseInterval: salary, trainingLevel: level, lastPraisedAtFacilityTick: praisedAt } = employee;
+  const training = Boolean(employee.training);
+  const prior = (scope?.updated ?? scope?.prior)?.get(id);
+  const breakAt = scope?.breaks?.get(id) ?? (prior ? prior.breakAt : employee.lastBreakAtFacilityTick ?? null);
+  if (prior && breakAt === prior.breakAt && salary === prior.salary && level === prior.level && training === prior.training && praisedAt === prior.praisedAt) {
+    return prior.signature;
+  }
+  const signature = JSON.stringify([salary, level, training, praisedAt, breakAt]);
+  if (scope) (scope.updated ??= new Map(scope.prior)).set(id, { salary, level, training, praisedAt, breakAt, signature });
+  return signature;
+}
+
+function rootSignature(state: GameState, inputs: ReturnType<typeof indexRootSignatureInputs>, rootKey: string, staff?: EmployeeFingerprintScope): string {
   // Only levers/fixes enter this fingerprint: fluctuations in demand, cash and
   // cleanliness do not endlessly renew grace or erase continuous eligibility.
   if (rootKey.startsWith("employee:")) {
-    const employee = inputs.employees.get(rootKey.slice(9));
-    return JSON.stringify(employee ? [employee.salaryPerExpenseInterval, employee.trainingLevel, Boolean(employee.training), employee.lastPraisedAtFacilityTick, employee.lastBreakAtFacilityTick ?? null] : null);
+    return employeeRootSignature(inputs.employees.get(rootKey.slice(9)), staff);
   }
   if (rootKey === "advertising") return String(state.advertisingLevel);
   if (rootKey === "appointments") return String(state.serviceAppointmentsEnabled);
@@ -726,17 +803,17 @@ function rootSignature(state: GameState, inputs: ReturnType<typeof indexRootSign
 
 /** Mutates only a reducer-owned clone and emits at most one receipt, never debt. */
 export function advanceGuidanceTips(state: GameState, context: DomainContext = PROTOTYPE_DOMAIN_CONTEXT,
-  asOfRealMs = state.createdAtRealMs + state.facilityTick * 60_000): boolean {
+  asOfRealMs = state.createdAtRealMs + state.facilityTick * 60_000, beforeTick?: GameState): boolean {
   if (state.paused) return false;
   const previous = swapGuidanceAppCapacityScope({ state });
   try {
-    return advanceUnpausedGuidanceTips(state, context, asOfRealMs);
+    return advanceUnpausedGuidanceTips(state, context, asOfRealMs, beforeTick);
   } finally {
     swapGuidanceAppCapacityScope(previous);
   }
 }
 
-function advanceUnpausedGuidanceTips(state: GameState, context: DomainContext, asOfRealMs: number): boolean {
+function advanceUnpausedGuidanceTips(state: GameState, context: DomainContext, asOfRealMs: number, beforeTick?: GameState): boolean {
   const tips = state.alertHumor.guidanceTips ??= createGuidanceTipsState(state.facilityTick);
   const tick = state.facilityTick;
   if (tips.introductoryCompletedAtTick === null && guidanceIntroductoryEncountersComplete(state))
@@ -744,17 +821,29 @@ function advanceUnpausedGuidanceTips(state: GameState, context: DomainContext, a
   // Observe levers even when their advice is ineligible (including turning
   // appointments off). Their absence from bounded event history is unknown.
   const inputs = indexRootSignatureInputs(state);
+  // Only reducer-owned consecutive ticks can reuse a fingerprint map. Native
+  // opens and Undo snapshots have no entry and read the actual employee facts.
+  const staff: EmployeeFingerprintScope | undefined = beforeTick ? {
+    prior: employeeFingerprints.get(beforeTick) ?? emptyEmployeeFingerprints,
+    breaks: changedBreakStamps.get(state),
+  } : undefined;
   const watchedRoots = ["advertising", "appointments", "evs", "water", "staff-welfare", ...inputs.employeeRoots,
     ...inputs.roomRoots, ...context.balanceRelease.facility.roomDefinitions
       .filter((room) => room.unlockFacilityLevel <= 4 || state.facilityLevel === 5)
       .map((room) => `setup:${room.id}`)];
   for (const root of watchedRoots) {
-    const signature = rootSignature(state, inputs, root);
+    const signature = rootSignature(state, inputs, root, staff);
     const prior = tips.observations[root];
     if (!prior || signature !== prior.signature) {
       tips.observations[root] = { signature, changedAtTick: tick };
       delete tips.rootLocks[root];
     }
+  }
+  if (staff) {
+    const fingerprints = staff.updated ?? staff.prior;
+    employeeFingerprints.set(state, fingerprints.size === inputs.employees.size ? fingerprints :
+      new Map([...fingerprints].filter(([id]) => inputs.employees.has(id))));
+    changedBreakStamps.delete(state);
   }
   if (tips.introductoryCompletedAtTick === null) return false;
   const candidates = projectGuidanceTipCandidates(state, context, asOfRealMs);
@@ -762,7 +851,7 @@ function advanceUnpausedGuidanceTips(state: GameState, context: DomainContext, a
   for (const key of Object.keys(tips.eligibleSince)) if (!liveKeys.has(key)) delete tips.eligibleSince[key];
   for (const [root, lock] of Object.entries(tips.rootLocks)) if (!candidates.some((candidate) => candidate.id === lock.tipId && candidate.targetKey === lock.targetKey)) delete tips.rootLocks[root];
   for (const candidate of candidates) {
-    const signature = rootSignature(state, inputs, candidate.rootKey);
+    const signature = rootSignature(state, inputs, candidate.rootKey, staff);
     const observation = tips.observations[candidate.rootKey];
     if (!observation) tips.observations[candidate.rootKey] = { signature, changedAtTick: candidate.lastFixTick ?? tips.initializedAtTick };
     else if (observation.signature !== signature) {

@@ -141,7 +141,16 @@ describe("flags3 exact owner-flag candidates and retained live source",()=>{
        path === "packages/game-domain/src/room-capacity.ts" ||
        path === "packages/game-domain/src/room-upkeep-outages.ts") {
     expect(sourceSha256(readFileSync(url)), path).toBe(releasePins.get(path)?.sha256);
-   } else if (path === "packages/game-domain/src/room-upgrades.ts") {
+   } else if (path === "packages/game-domain/src/room-upgrades.ts" ||
+              path === "packages/balance-config/src/schema.ts" ||
+              path === "packages/game-domain/src/departure-risk-alerts.ts" ||
+              path === "packages/balance-config/src/staff-breaks.ts" ||
+              path === "packages/game-domain/src/diagnostic-orders.ts" ||
+              path === "packages/game-domain/src/employee-training.ts" ||
+              path === "packages/game-domain/src/level-five-support.ts" ||
+              path === "packages/game-domain/src/radiologist-read-income.ts" ||
+              path === "packages/game-domain/src/randomness.ts" ||
+              path === "packages/game-domain/src/staff-dispatch.ts") {
     expect(sourceSha256(readFileSync(url)), path).toBe(levelFiveBoundSourceSha256(path));
    } else {
     expect(createHash("sha256").update(beforeFlags3AcceptanceSource(path, readFileSync(url, "utf8"))).digest("hex"), path).toBe(sha);

@@ -18,6 +18,7 @@ import {
 import { periopFlowFixture } from "./periop-nurse-flow-fixture";
 import { advanceSharedSpace, PERIOP_ROOMS, sharedSpaceFixture } from "./periop-shared-working-space-fixture";
 import { createLevelFiveStateQaState } from "../../../tests/fixtures/level-five-state";
+import { LevelFiveIntegrationJourney } from "../../../tests/fixtures/level-five-integration";
 import { addGiftQaVisitor } from "../../../tests/fixtures/level-five-gift-retail";
 import { createGiftShopVisitClinic, giftShopId } from "./b022-gift-shop.fixture";
 import { createFrozenServiceRouteTiming } from "../src/patient-travel";
@@ -188,9 +189,21 @@ describe("B-019 Stage A care at the Move commit", () => {
   });
 
   it("translates an accepted adult APP visit through a same-orientation blueprint", () => {
-    const before = createLevelFiveStateQaState("integration-build", levelFiveContext);
-    const room = roomAt(before, "room.economy.adult-app");
-    const op = liveService(before, before.serviceOperations.find(row => row.status === "in_service" && row.reservedRoomInstanceIds.includes(room.id))!.id, room.id, levelFiveContext);
+    const ctx = levelFiveContext, initial = createLevelFiveStateQaState("integration-build", ctx);
+    const room = roomAt(initial, "room.economy.adult-app");
+    const activeVisit = (state: GameState) => state.serviceOperations.find(row =>
+      row.status === "in_service" && row.reservedRoomInstanceIds.includes(room.id));
+    const playing = apply(initial, { type: "SET_PAUSED", paused: false }, ctx);
+    const journey = new LevelFiveIntegrationJourney(ctx, playing);
+    const limit = playing.facilityTick + travelBound(playing, ctx);
+    while (!activeVisit(journey.state) && journey.state.facilityTick < limit) {
+      journey.pump();
+      journey.tick();
+    }
+    const before = pause(journey.state, ctx);
+    const visit = activeVisit(before);
+    expect(visit, "Adult APP appointment reached accepted work").toBeDefined();
+    const op = liveService(before, visit!.id, room.id, ctx);
     const to = { x: 14, y: 16 };
     const command: GameCommand = { type: "APPLY_REMODEL_PLAN", operationId: "b019.translate.app",
       rooms: [{ roomId: room.id, orientation: room.orientation, ...to }] };
@@ -788,12 +801,17 @@ describe("B-019 Stage A occupied support rooms", () => {
   });
 
   it("keeps the founder's accepted litter cleanup and translates the litter contact until it is removed once", () => {
-    const ctx = levelFiveContext, initial = levelFiveClinic(), room = roomAt(initial, "room.economy.waiting"), to = { x: 26, y: 29 };
+    const ctx = levelFiveContext, initial = createLevelFiveStateQaState("economy", ctx);
+    const room = roomAt(initial, "room.economy.waiting"), to = { x: 26, y: 29 };
     const location = getRoomNavigationAnchor(room, getRoomDefinition(room.roomDefinitionId, ctx)!);
     const id = "b019.cleanup.litter";
-    initial.environment.litterItems.push({ id, roomId: room.id, location, spawnedAtFacilityTick: initial.facilityTick });
     const play = apply(initial, { type: "SET_PAUSED", paused: false }, ctx);
-    const task = apply(play, { type: "COLLECT_LITTER", litterId: id }, ctx);
+    const start = { x: 33, y: 26 };
+    const walking = apply(play, { type: "MOVE_FOUNDER", destination: start }, ctx);
+    const ready = runUntil(walking, value => same(value.environment.founderLocation, start), travelBound(walking, ctx), ctx);
+    expect(ready.environment.founderLocation).toEqual(start);
+    ready.environment.litterItems.push({ id, roomId: room.id, location, spawnedAtFacilityTick: ready.facilityTick });
+    const task = apply(ready, { type: "COLLECT_LITTER", litterId: id }, ctx);
     const before = pause(runUntil(task, value => same(value.environment.founderLocation, location), travelBound(task, ctx), ctx), ctx);
     expect(before.environment.founderActivity).toMatchObject({ kind: "collect_litter", targetId: id });
     expect(before.environment.founderActivity!.workMinutesRemaining).toBeGreaterThan(0);

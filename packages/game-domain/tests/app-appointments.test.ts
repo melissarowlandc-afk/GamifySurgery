@@ -4,6 +4,7 @@ import { createLevelFourRoomsQaContext } from "../../../tests/fixtures/level-fou
 import { advanceEmployeeMovement, advanceEmployeeTraining, advanceServiceOperations, createInitialGameState,
   deserializeGameState, gameReducer, getAppAppointmentHomes, getOperatingExpensePerFacilityHour, getRoomSalePreview,
   getRoomStaffCapacity, getRoomDefinition, getRoomNavigationAnchor, getEligibleServiceRoute, isAppAppointment, serializeGameState, startServiceOperation, type GameState } from "../src";
+import { legacySave } from "./staff-welfare.fixture";
 
 const context = createLevelFourRoomsQaContext();
 let sequence = 0;
@@ -244,7 +245,10 @@ describe("autonomous appointments in clinic", () => {
     state = gameReducer(state, { type: "PLACE_DOOR", operationId: "app.break.door", doorId: "door.app.break",
       roomId: "room.app.break", side: "south", offset: 2 }, context);
     expect(state.operationReceipts["app.break.door"]?.status).toBe("applied");
-    state = until(state, value => value.employees.some(employee => employee.facilityTask?.kind === "take_break"));
+    // Morale/pay design 188–190: both APPs have overlapping recovery offers
+    // at minutes 60 and 62, so care must interrupt an actual accepted break.
+    state = until({ ...legacySave(state), campaignSeed: "t0b.app-pair.158" },
+      value => value.employees.every(employee => employee.facilityTask?.kind === "take_break"));
     const employee = state.employees.find(row => row.facilityTask?.kind === "take_break")!;
     const morale = employee.morale;
     const wageDifference = getOperatingExpensePerFacilityHour(state, context) - getOperatingExpensePerFacilityHour({ ...state, employees: [] }, context);

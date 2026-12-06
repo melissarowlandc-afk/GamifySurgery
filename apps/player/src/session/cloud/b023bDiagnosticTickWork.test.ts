@@ -96,7 +96,7 @@ function calendarInputs(state: GameState): Record<string, string> {
     roomAvailability: fingerprint(state.rooms.map(room => [room.id, room.maintenance?.status, room.maintenance?.outOfServiceAtFacilityTick])),
     staff: fingerprint(state.employees.map(employee => [employee.id, employee.staffRoleDefinitionId, employee.homeRoomInstanceId,
       employee.location, employee.path, employee.pathIndex, employee.readingStationId, employee.facilityTask,
-      employee.training, employee.trainingLevel])),
+      employee.training, employee.trainingLevel, employee.resignationNotice])),
     founder: fingerprint([state.environment.founderLocation, state.environment.founderActivity]),
     outsideReads: fingerprint(state.outsideRadiologyReads ?? []),
     operations: fingerprint(state.serviceOperations.map(({ diagnosticTiming, ...operation }) => [operation, diagnosticTiming && planInputs(diagnosticTiming)])),
@@ -213,12 +213,12 @@ function liveLayoutBuilds(sample: Frame) {
 }
 
 // One manifest of fingerprints over the ordered window, captured on release 50
-// with the observer installed before the routing fix.
+// with the observer and unreleased M1/M2. No stored copies of any save or view.
 const frozen = {
   diagnosticOutcomes: "ac2e1fdd3f17e2b68bf66c16dacd58e126d48f296b9b63b0cb585145e915ac9f",
-  saves: "1cbfecae8cbb44e68f399d7b0f0891d46284678d3be385194bc173a9e5e737f5",
+  saves: "cfd4b29f3d3944e3202f008aa063d645f5ab25fc0a0980d9765e13bb2c5fb332",
   commands: "50328d867bf827fb34ed8f0c9275af228e3ee786228ea8fe7e90646f6ed0d53b",
-  recovery: "6e62d06c4e3c3208bfe0c3a02df336df8ff25b467abfd7b4cff65e047363e856",
+  recovery: "d883d9c793ab6653345dfd23604017076052adc46085644b1e02dec6fdd25ab7",
   fsrs: "7c2d37c398902e487e9d547af1d73f60ab03c3ce421b00c042177e26695f92ee",
 };
 

@@ -8,6 +8,7 @@ import {
   advanceOutsideRadiologyReads,
   type DiagnosticOrderPhase, type DiagnosticOrderPlan, type DoorState, type GameState,
 } from "../src";
+import { legacySave, until } from "./staff-welfare.fixture";
 
 function readingCampaign(upgradeLevel: 1 | 4 = 1, readerCount = 2,
   door: Pick<DoorState, "side" | "offset"> = { side: "west", offset: 1 }): GameState {
@@ -178,7 +179,10 @@ describe("approved Reading Room campaign with two radiologists", () => {
     state.rooms.push({ id: "room.reader-break", roomDefinitionId: "room.staff_break", x: 28, y: 20,
       orientation: 0, doorSide: null, upgradeLevel: 1, cleanliness: 100 });
     state.doors.push({ id: "door.reader-break", roomId: "room.reader-break", side: "east", offset: 2, exterior: false });
-    state = tick(state);
+    // Morale/pay design 188–190: the two recovery opportunities fall at 63
+    // and 69, close enough to observe both active breaks before any finish.
+    state = until({ ...legacySave(state), campaignSeed: "t0b.readers.14479" }, 10,
+      current => current.employees.every(employee => employee.facilityTask?.kind === "take_break"), "two scheduled reading breaks");
     expect(state.employees.every(employee => employee.facilityTask?.kind === "take_break")).toBe(true);
     expect(state.outsideRadiologyReads).toHaveLength(0);
     const receiptsAtBreak = outsideReceipts(state).length;

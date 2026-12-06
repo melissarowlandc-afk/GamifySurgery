@@ -1,5 +1,6 @@
 import { FOUNDER_CONSULT_POLICY } from "@gamify-surgery/balance-config";
 import { clinicCaseMatchesLine, clinicConsultKindForLine } from "./clinic-consult-topics";
+import { wakeEmployeeExitsForWork } from "./employee-exit";
 import { compatibleConsultProfile, founderConsultClockKey, sourceConsultOperation } from "./founder-consults";
 import { getClinicalCaseEligibilityIssue, getPediatricClinicFamilyContext } from "./clinical-case-eligibility";
 import { selectRoutineClinicalCase } from "./clinical-selection";
@@ -99,6 +100,7 @@ export function releaseClinicConsult(state: GameState, encounter: EncounterState
   if (!isClinicFounderConsult(encounter) || !encounter.consult || encounter.consult.closedAtFacilityTick !== null) return;
   const source = sourceConsultOperation(state, encounter);
   encounter.consult.closedAtFacilityTick = state.facilityTick;
+  wakeEmployeeExitsForWork(state, encounter.id);
   if (source) source.phaseEndsAtFacilityTick = Math.min(source.phaseEndsAtFacilityTick ?? state.facilityTick, state.facilityTick);
   returnClinicProvider(state, encounter, context);
 }

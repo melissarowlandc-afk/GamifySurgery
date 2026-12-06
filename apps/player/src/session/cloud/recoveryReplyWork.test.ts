@@ -116,6 +116,23 @@ const basePins: Record<string, Control> = {
     sealed: "637ed183f060dcfceae76024c8e2f11bdeeffe054c908b665517cfa0e8cd5ff4",
     format3: "5ef8ff6e61a84bf04066381a78de5ddc71fd25861298bfa68379f5adb9603ac5",
   },
+  // M6 manual-raise integration-running checkpoint, with the existing work budget.
+  "5e36fa3fa3e9aa5bb3285387dce0021cb999c0dd0fef5c8df42d6de8723d0e7b": {
+    ...baselineWork,
+    checkpoint: {
+      state: "5ccfc9ad45d893d910740a2ca44839fcbcba76c4f2745147c284f8ae4ea44c78",
+      evidence: "db9020b7468e2d0891756b70c816b1c8f736f0394eddf8e8ed3639114d59dac3",
+      fsrs: "67ea79cda32b3158e176694a46dbe0ce11bae21127865acaa675f63f771402d5",
+    },
+    undo: "89d0f1c0a44856891de727b1643e7dbb60cb193de2e892682b4457170519330e",
+    published: {
+      state: "4e63fa889615f63ecc0d6ee005ef8db08851b8d784d771298bf359b0ebeb01ef",
+      evidence: "2ac3f1f94b1fb0297067056b63c5d955e84070c670a27ce2b9bfb3e89f57dd84",
+      fsrs: "67ea79cda32b3158e176694a46dbe0ce11bae21127865acaa675f63f771402d5",
+    },
+    sealed: "bad550f638203e820493ede194a35ec56f0a0f38362eb7ed831b28f324c473dc",
+    format3: "aea0717ccda5a6f6d6d5e1238244ef0a94cb188929a8001ba9b4c87af7f9ed46",
+  },
 };
 
 async function runClinic() {

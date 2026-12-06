@@ -1,5 +1,7 @@
 import { gameReducer } from "./reducer";
 import { withGameEvidenceObserver } from "./game-evidence-capture";
+import { inheritGuidanceEmployeeFingerprints } from "./guidance-tips";
+import { inheritStaffBreakRuntime } from "./level-three-support";
 import {
   applyEvidencePatches, evidenceJsonText, evidencePatches, freezeEvidence, GameEvidenceError,
   jsonCopy, jsonEqual, jsonObject, type EvidenceJson, type EvidenceObject, type EvidencePatch,
@@ -756,6 +758,12 @@ function finishEvidenceTransition(checkpoint: GameEvidenceCheckpoint, runtime: E
       if (!receipts.has(id)) receipts = receipts.with(id, record);
     } else if (record.kind === "build-reversion") reverted = reverted.with(String(asObject(record.value).revertedOperationId), true);
   }
+  // Only an applied reducer command produces an eligible successor. Build
+  // Undo restores its target and starts with cold caches.
+  const settledSource = asObject(command).type !== "UNDO_BUILD" && next.operationReceipts[operationId]?.status === "applied"
+    ? next : undefined;
+  inheritStaffBreakRuntime(settledSource, hydrated);
+  inheritGuidanceEmployeeFingerprints(settledSource, hydrated);
   runtimes.set(result, { state: hydrated, projected: hydratedProjection, learning: newLearning, log,
     content: builder.index, byId: builder.byId, operations: runtime.operations.with(operationId, builder.byId.get(transitionId)!),
     receipts, reverted, undoHead: { sequence, operationId, previous: runtime.undoHead }, regularChain: runtime.regularChain, resolution: runtime.resolution });

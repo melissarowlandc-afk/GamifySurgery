@@ -27,6 +27,8 @@ export const CLOUD_GAME_FIELD_OWNERSHIP = {
   salaryEconomyVersion: metadata, schedulerPins: metadata,
   facilityLevel: operational, lateProgression: operational, pediatricFamilies: operational, levelFourCompletion: evidenceProjection,
   levelFive: mixedOperational, facilityTick: operational, paused: operational, simulationSpeed: operational,
+  staffWelfareStartedAtTick: operational,
+  staffWelfareSettledAtTick: operational,
   cash: evidenceProjection, cashCents: evidenceProjection, operatingAccrualSixtiethCents: operational,
   nextFinancialPostingTick: operational, advertisingLevel: operational, clinicalXp: evidenceProjection,
   openChartEncounterId: operational, attendedEncounterId: operational,

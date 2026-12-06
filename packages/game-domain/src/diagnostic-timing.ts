@@ -22,6 +22,7 @@ import {
 } from "@gamify-surgery/balance-config";
 import { findCareAwareFacilityPath } from "./care-room-access";
 import { PROTOTYPE_DOMAIN_CONTEXT } from "./context";
+import { employeeCanAcceptWork, hasPendingEmployeeExits, serviceAcceptedAt } from "./employee-exit";
 import { getNewPeriopServiceOperationPhases, hasReadingStationContinuity, straightServiceVisitorSidewalkPath } from "./service-operations";
 import { getDoorCells } from "./doors";
 import { getEmployeeTrainingAvailability, getEmployeeTrainingHomeLocation, getEmployeeTrainingProjection, getQueuedEmployeeTrainingDepartures, isDiagnosticResourceWaitingForTraining, type EmployeeTrainingDeparture } from "./employee-training";
@@ -97,6 +98,7 @@ type OperationCompletion = { endsAtTick: number; phases: Map<string, number>; bl
   readingQuote?: { roomInstanceId: string; durationMinutes: number }; readingForecast?: DiagnosticOrderPhase["forecast"] };
 type ReadingForecastRequest = {
   key: ReadingQueueKey; draft: DraftPhase; ready: number; remaining: number; origin: GridPoint;
+  acceptedAtTick?: number;
   preferred: DiagnosticResourceChoice | null; operationId: string | null;
   current: { resource: DiagnosticResourceChoice; starts: number; ends: number; continuous: boolean } | null;
 };
@@ -110,6 +112,7 @@ type Calendar = {
   operationCompletions: Map<string, OperationCompletion>;
   readingHandoffs: Map<string, { resource: DiagnosticResourceChoice; atTick: number }>;
   readingProjection: ReadingProjection | null;
+  acceptedPatientAtTick?: number;
 };
 type DraftPhase = Pick<DiagnosticOrderPhase, "id" | "componentId" | "kind" | "mode" | "patientPresent" | "durationMinutes" | "dependsOn" | "requirement" | "readingUpgradeWork">;
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -119,6 +122,7 @@ function cloneCalendar(calendar: Calendar): Calendar {
   // Reservations append to private arrays; interval/forecast records are read
   // only. Fork the mutable collections, not every historical point/JSON tree.
   return { intervals: new DiagnosticCalendarIndex([...calendar.intervals].map(([key, intervals]) => [key, intervals.slice()])),
+    acceptedPatientAtTick: calendar.acceptedPatientAtTick,
     actors: new Map([...calendar.actors].map(([key, intervals]) => [key, intervals.slice()])),
     heldResources: new Map([...calendar.heldResources].map(([key, owners]) => [key, new Set(owners)])),
     operationCompletions: new Map(calendar.operationCompletions),
@@ -342,9 +346,15 @@ function containingRoomId(state: GameState, context: DomainContext, point: GridP
   })?.id;
 }
 
+function canAssignDiagnosticResource(state: GameState, context: DomainContext, resource: DiagnosticResourceChoice, acceptedAtTick?: number): boolean {
+  const employees = resource.provider?.kind === "employee" ? [...resource.employeeIds, resource.provider.employeeId] : resource.employeeIds;
+  return employees.every(id => state.employees.some(employee => employee.id === id && employeeCanAcceptWork(state, employee, context, acceptedAtTick)));
+}
+
 function schedulePhase(state: GameState, context: DomainContext, calendar: Calendar, draft: DraftPhase, ready: number,
   patientOrigin: GridPoint, preferred?: DiagnosticResourceChoice | null, remaining = draft.durationMinutes, ownerId?: string, workHasArrived = false,
-  initialTiming?: (resource: DiagnosticResourceChoice | null) => number, preferredStationOnly = false): DiagnosticOrderPhase | null {
+  initialTiming?: (resource: DiagnosticResourceChoice | null) => number, preferredStationOnly = false,
+  acceptedAtTick = calendar.acceptedPatientAtTick): DiagnosticOrderPhase | null {
   if (draft.readingUpgradeWork && calendar.readingProjection) {
     const work = draft.readingUpgradeWork;
     const key: ReadingQueueKey = { readyAtTick: work.readyAtTick ?? ready, acceptedAtTick: work.acceptedAtTick,
@@ -353,7 +363,7 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
     if (!calendar.readingProjection.requests.has(id)) {
       calendar.readingProjection.requests.set(id, {
         key, draft: copy(draft), ready: work.readyAtTick ?? ready, remaining, origin: copy(patientOrigin),
-        preferred: preferred ? copy(preferred) : null, operationId: null, current: null,
+        preferred: preferred ? copy(preferred) : null, operationId: null, current: null, acceptedAtTick,
       });
       calendar.readingProjection.revision++;
     }
@@ -361,8 +371,10 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
     return copy(calendar.readingProjection.results.get(id) ?? null);
   }
   const tilesPerTick = context.balanceRelease.facility.characterTravelTilesPerTick;
+  const restrictNewAssignments = !workHasArrived && hasPendingEmployeeExits(state);
   // A replacement nurse can cover the accepted bed without changing its station.
   const choices = draft.requirement ? resourceCandidates(state, context, draft.requirement).filter((resource) =>
+    (!restrictNewAssignments || canAssignDiagnosticResource(state, context, resource, acceptedAtTick)) &&
     (preferred || sharedPeriop(resource) || [...resource.employeeIds, ...(resource.provider?.kind === "employee" ? [resource.provider.employeeId] : [])].every(id => {
       const employee = state.employees.find(candidate => candidate.id === id)!;
       return employee.homeRoomInstanceId === resource.roomInstanceId || !hasQueuedHomeRoomWork(state, context, employee, ownerId);
@@ -656,14 +668,16 @@ function projectReadingCalendar(state: GameState, context: DomainContext, calend
     const compatible = !request.preferred || resourceCandidates(predicted, context, request.draft.requirement!).some(resource =>
       resource.roomInstanceId === request.preferred!.roomInstanceId && resource.stationId === request.preferred!.stationId &&
       resource.employeeIds.join(":") === request.preferred!.employeeIds.join(":"));
-    const effectivePreferred = isDiagnosticResourceWaitingForTraining(predicted, request.preferred) || !compatible ? null : request.preferred;
+    const departing = request.preferred && hasPendingEmployeeExits(predicted) &&
+      !canAssignDiagnosticResource(predicted, context, request.preferred, request.acceptedAtTick);
+    const effectivePreferred = isDiagnosticResourceWaitingForTraining(predicted, request.preferred) || !compatible || departing ? null : request.preferred;
     if (token && effectivePreferred && (token.resource.roomInstanceId !== effectivePreferred.roomInstanceId ||
       token.resource.stationId !== effectivePreferred.stationId || token.resource.employeeIds.join(":") !== effectivePreferred.employeeIds.join(":"))) return null;
     const preferred = token?.resource ?? effectivePreferred;
     const work = request.draft.readingUpgradeWork;
     const phase = schedulePhase(predicted, context, trial, request.draft, token ? request.ready : Math.max(boundary, request.ready), request.origin, preferred,
       request.remaining, request.operationId ?? request.key.orderId, false,
-      work?.durationMinutes === null ? resource => quoteReadingUpgradeWork(work, resource!.roomInstanceId) : undefined);
+      work?.durationMinutes === null ? resource => quoteReadingUpgradeWork(work, resource!.roomInstanceId) : undefined, false, request.acceptedAtTick);
     if (!phase || !phase.resource || phase.forecast.startsAtTick - phase.forecast.walkingMinutes > boundary ||
       token && (phase.forecast.walkingMinutes !== 0 || phase.forecast.startsAtTick !== token.atTick)) {
       if (phase) addEvent(phase.forecast.startsAtTick - phase.forecast.walkingMinutes);
@@ -914,7 +928,9 @@ function buildServiceCalendar(state: GameState, context: DomainContext): Calenda
           resource.roomInstanceId === operation.periopBedReservation!.roomInstanceId && resource.stationId === operation.periopBedReservation!.bedId) : null;
         if (requirement.stationKind === "periop_bed" && operation.periopBedReservation && !heldBed) { blocked = true; break; }
         const acceptedResource = operation.diagnosticPhysicalWork?.phaseBindings[index]?.resource ?? (isCurrent ? operation.diagnosticPhaseWork?.resource ?? heldBed : heldBed);
-        const replaceStaff = isDiagnosticResourceWaitingForTraining(state, acceptedResource) || Boolean(operation.diagnosticPhaseWork?.readingUpgradeWork && acceptedResource &&
+        const acceptedAtTick = serviceAcceptedAt(state, operation);
+        const replaceStaff = Boolean(acceptedResource && hasPendingEmployeeExits(state) && !canAssignDiagnosticResource(state, context, acceptedResource, acceptedAtTick)) ||
+          isDiagnosticResourceWaitingForTraining(state, acceptedResource) || Boolean(operation.diagnosticPhaseWork?.readingUpgradeWork && acceptedResource &&
           !resourceCandidates(state, context, requirement).some((resource) => resource.roomInstanceId === acceptedResource.roomInstanceId &&
             resource.stationId === acceptedResource.stationId && resource.employeeIds.join(":") === acceptedResource.employeeIds.join(":")));
         const retainBed = replaceStaff && requirement.stationKind === "periop_bed" && Boolean(heldBed ?? acceptedResource);
@@ -924,7 +940,8 @@ function buildServiceCalendar(state: GameState, context: DomainContext): Calenda
           ...(reading ? { readingUpgradeWork: reading } : {}) }, ready, actorOrigin,
           replaceStaff ? retainBed ? heldBed ?? acceptedResource : null : acceptedResource, remaining, operation.id, false,
           reading?.durationMinutes === null ? (resource) => quoteReadingUpgradeWork(reading, resource!.roomInstanceId) :
-            operation.trainingTiming?.phases[index]?.boundPercent === null ? (resource) => getServiceOperationTrainingMinutes(state, operation, index, resource?.provider ?? null) : undefined, retainBed);
+            operation.trainingTiming?.phases[index]?.boundPercent === null ? (resource) => getServiceOperationTrainingMinutes(state, operation, index, resource?.provider ?? null) : undefined,
+          retainBed, acceptedAtTick);
         if (!scheduled) { blocked = true; break; }
         if (reading?.durationMinutes === null && scheduled.resource) readingQuote = { roomInstanceId: scheduled.resource.roomInstanceId, durationMinutes: scheduled.durationMinutes };
         if (reading) readingForecast = scheduled.forecast;
@@ -991,6 +1008,7 @@ function buildServiceCalendar(state: GameState, context: DomainContext): Calenda
       draft: { id: work.phaseId, componentId: null, kind: "interpretation", mode: "local", patientPresent: false, durationMinutes: work.durationMinutes,
         dependsOn: [], requirement: processingRequirement("interpretation"), ...(work.readingUpgradeWork ? { readingUpgradeWork: copy(work.readingUpgradeWork) } : {}) },
       ready: work.readingUpgradeWork?.readyAtTick ?? now, remaining: work.remainingMinutes, origin: copy(state.environment.founderLocation), preferred: copy(work.resource),
+      acceptedAtTick: serviceAcceptedAt(state, operation),
       current: current ? { resource: copy(current.resource), ends: current.endsAtTick,
         starts: operation.phaseStartedAtFacilityTick ?? current.endsAtTick - work.remainingMinutes,
         continuous: hasReadingStationContinuity(state, operation, context, current.endsAtTick) } : null });
@@ -1194,14 +1212,18 @@ function forecastFrozenPlan(state: GameState, frozenPlan: DiagnosticOrderPlan, c
       continue;
     }
     const remaining = Math.max(0, phase.remainingMinutes - elapsed);
-    const replaceStaff = phase.status !== "active" && (isDiagnosticResourceWaitingForTraining(state, phase.resource) || Boolean(phase.readingUpgradeWork && phase.resource && phase.requirement &&
+    const acceptedAtTick = state.encounters[plan.encounterId]?.waiting.arrivedAtTick ??
+      state.serviceOperations.find(operation => operation.id === plan.encounterId)?.createdAtFacilityTick ?? plan.createdAtTick;
+    const replaceStaff = phase.status !== "active" &&
+      (Boolean(phase.resource && hasPendingEmployeeExits(state) && !canAssignDiagnosticResource(state, context, phase.resource, acceptedAtTick)) ||
+      isDiagnosticResourceWaitingForTraining(state, phase.resource) || Boolean(phase.readingUpgradeWork && phase.resource && phase.requirement &&
       !resourceCandidates(state, context, phase.requirement).some((resource) => resource.roomInstanceId === phase.resource!.roomInstanceId &&
         resource.stationId === phase.resource!.stationId && resource.employeeIds.join(":") === phase.resource!.employeeIds.join(":"))));
     const retainBed = replaceStaff && phase.requirement?.stationKind === "periop_bed";
     const preferred = replaceStaff && !retainBed ? null : phase.resource;
     const reading = phase.readingUpgradeWork;
     const scheduled = schedulePhase(state, context, calendar, phase, ready, origin, preferred, remaining, plan.orderId, phase.status === "active",
-      reading?.durationMinutes === null ? (resource) => quoteReadingUpgradeWork(reading, resource!.roomInstanceId) : undefined, retainBed);
+      reading?.durationMinutes === null ? (resource) => quoteReadingUpgradeWork(reading, resource!.roomInstanceId) : undefined, retainBed, acceptedAtTick);
     if (!scheduled) { blocked.add(phase.id); continue; }
     phase.forecast = scheduled.forecast;
     if (reading?.durationMinutes === null && scheduled.resource) {
@@ -1259,6 +1281,8 @@ function computeDiagnosticOrder(state: GameState, request: DiagnosticTimingReque
     return { kind: "unavailable", reason: "no_valid_route", estimateMinutes: null };
   }
   const calendar = calendarFor(state, context, request.orderId, request.encounterId);
+  calendar.acceptedPatientAtTick = state.encounters[request.encounterId]?.waiting.arrivedAtTick ??
+    state.serviceOperations.find(operation => operation.id === request.encounterId)?.createdAtFacilityTick;
   const trainingCategories = snapshotEmployeeTrainingCategories(state);
   const plan: DiagnosticOrderPlan = { version: "diagnostic-order.v1", timingVersion: DIAGNOSTIC_TIMING_VERSION,
     periopNurseAttentionQuote: { version: "periop-nurse-attention.v1", trainingPercent: trainingCategories["staff.periop_nurse"] ?? 0 },

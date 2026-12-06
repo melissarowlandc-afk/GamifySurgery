@@ -4,8 +4,9 @@ export function mobileClinicFeed(items: readonly MessageBoardItemView[]): Messag
   const latest = new Map<string, { item: MessageBoardItemView; index: number }>();
   items.forEach((item, index) => latest.set(item.id, { item, index }));
   return [...latest.values()].sort((left, right) =>
+    Number(right.item.rowKind === "staff_notice") - Number(left.item.rowKind === "staff_notice") ||
     (right.item.sortKey ?? right.index) - (left.item.sortKey ?? left.index) || right.index - left.index,
-  ).slice(0, 30).map(({ item }) => item);
+  ).filter(({ item }, index) => index < 30 || item.rowKind === "staff_notice").map(({ item }) => item);
 }
 
 export function MobileAlerts({ needs, items, failures, onNeedAction, onFeedAction }: {
@@ -33,7 +34,7 @@ export function MobileAlerts({ needs, items, failures, onNeedAction, onFeedActio
       </article>)}
     </section>
     <section className="mobile-clinic-feed" aria-label="Around the clinic">
-      <h3>Around the clinic <small>Newest first</small></h3>
+      <h3>Around the clinic <small>{feed[0]?.rowKind === "staff_notice" ? "Staff notices first" : "Newest first"}</small></h3>
       <div role="log" aria-live="polite" aria-relevant="additions">
         {!feed.length ? <p className="mobile-empty">Clinic events and helpful alerts will appear here.</p> : null}
         {feed.map((item) => <article className={`mobile-feed-row${item.rowKind === "day_summary" ? " is-day-summary" : ""}`}

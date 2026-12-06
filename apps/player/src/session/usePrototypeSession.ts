@@ -95,6 +95,7 @@ import { describeFacilityCharacter } from "./characterActivityPresentation";
 import type { DescribeCharacterRequest } from "../facility/types";
 import type { ClinicAlertAction, ClinicAlertActionResult } from "../ui/types";
 import { clinicAlertCommand, getClinicAlertActionProblem } from "./clinicAlertActions";
+import { canApplyStaffCatchUp } from "./staffWelfareView";
 import { clearRecoveredSaveNotices } from "./clinicSaveNotices";
 import { getCampaignTutorialGuidance } from "./tutorialGuidance";
 import { getTutorialTickIntervalMs } from "./tutorialTiming";
@@ -213,7 +214,7 @@ export interface PrototypeSession {
   hireStaff: (staffRoleDefinitionId: string) => void;
   trainEmployee: (employeeId: string) => void;
   decreaseEmployeeSalary: (employeeId: string) => void;
-  increaseEmployeeSalary: (employeeId: string) => void;
+  increaseEmployeeSalary: (employeeId: string, catchUpSalary?: number) => void;
   fireEmployee: (employeeId: string) => void;
   collectLitter: (litterId: string) => void;
   refillWaterCooler: () => void;
@@ -1795,8 +1796,9 @@ export function usePrototypeSession(
   );
 
   const changeEmployeeSalary = useCallback(
-    actions.action(function* (employeeId: string, direction: -1 | 1) {
-      const employee = stateRef.current.employees.find(
+    actions.action(function* (employeeId: string, direction: -1 | 1, catchUpSalary?: number) {
+      const current = stateRef.current;
+      const employee = current.employees.find(
         (candidate) => candidate.id === employeeId,
       );
       const role = employee
@@ -1806,10 +1808,14 @@ export function usePrototypeSession(
         setAnnouncement("That employee is no longer available.");
         return;
       }
+      if (catchUpSalary !== undefined && !canApplyStaffCatchUp(current, employee, catchUpSalary)) {
+        setAnnouncement("The catch-up offer changed. Check the employee’s current pay and the next payroll.");
+        return;
+      }
       const requested =
         employee.salaryPerExpenseInterval +
         direction * role.salaryAdjustmentStep;
-      const salary = Math.max(
+      const salary = catchUpSalary ?? Math.max(
         role.minimumSalaryPerExpenseInterval,
         Math.min(role.maximumSalaryPerExpenseInterval, requested),
       );
@@ -1827,7 +1833,9 @@ export function usePrototypeSession(
     [changeEmployeeSalary],
   );
   const increaseEmployeeSalary = useCallback(
-    actions.action(function* (employeeId: string) { return (yield* changeEmployeeSalary.steps(employeeId, 1)); }),
+    actions.action(function* (employeeId: string, catchUpSalary?: number) {
+      return (yield* changeEmployeeSalary.steps(employeeId, 1, catchUpSalary));
+    }),
     [changeEmployeeSalary],
   );
 

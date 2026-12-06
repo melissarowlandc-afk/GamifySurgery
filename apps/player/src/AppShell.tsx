@@ -179,7 +179,7 @@ interface AppShellProps {
   onFacilityCameraChange: (camera: FacilityCameraView) => void;
   onHireStaff: (staffRoleDefinitionId: string) => void;
   onDecreaseEmployeeSalary: (employeeId: string) => void;
-  onIncreaseEmployeeSalary: (employeeId: string) => void;
+  onIncreaseEmployeeSalary: (employeeId: string, catchUpSalary?: number) => void;
   onFireEmployee: (employeeId: string) => void;
   onTrainEmployee?: (employeeId: string) => void;
   onCollectLitter: (litterId: string) => void;

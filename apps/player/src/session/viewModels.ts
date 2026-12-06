@@ -44,6 +44,7 @@ import {
   getEncounterPatientLocation,
   getLearningSummary,
   getNextRoomUpgradeCost,
+  getOperatingExpensePerFacilityHour,
   isEmployeeOperational,
   isEmployeeAssignedToOperationalRoom,
   isRoomOperationalForFacilityWork,
@@ -1878,8 +1879,12 @@ function derivePrototypePlayerView(
   const sections = playerViewSections(state);
   const facilityInputs = sections ? readClinicFeedFacility(state, sections.facility) : undefined;
   if (sections) sections.facility = facilityInputs;
-  const staff = projectStaffPanel(state, placedRoomDefinitionIds, hasGlp1StaffingSlot, glp1ConsultPayment, sections?.staff, facilityInputs);
-  const alerts = projectClinicAlerts(state, progressionStatus, sections?.alerts, facilityInputs);
+  // Staff offers and Clinic Feed use the same current operating cost.
+  const hourlyOperatingCost = sections || state.employees.length
+    ? -getOperatingExpensePerFacilityHour(state, PROTOTYPE_DOMAIN_CONTEXT) : undefined;
+  const staff = projectStaffPanel(state, placedRoomDefinitionIds, hasGlp1StaffingSlot, glp1ConsultPayment, sections?.staff, facilityInputs,
+    hourlyOperatingCost);
+  const alerts = projectClinicAlerts(state, progressionStatus, sections?.alerts, facilityInputs, staff.welfareNotices, hourlyOperatingCost);
   return {
     employeeDiscussionRows: employeeDiscussionRows(state),
     employeeDiscussion: employeeDiscussionView(state, questionReviewFlags, casualMode),

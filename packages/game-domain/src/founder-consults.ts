@@ -5,6 +5,7 @@ import { isCompatiblePediatricStill } from "./characterStillCatalog";
 import { getClinicalCaseEligibilityIssue, getPediatricClinicFamilyContext } from "./clinical-case-eligibility";
 import { selectRoutineClinicalCase } from "./clinical-selection";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
+import { wakeEmployeeExit, wakeEmployeeExitsForWork } from "./employee-exit";
 import { getProcedureStaffStandingSpots } from "./procedural-staffing";
 import { getCurrentCapabilities, getRoomDefinition, isRoomOperationalForFacilityWork } from "./selectors";
 import { deterministicInteger, RANDOM_STREAMS } from "./randomness";
@@ -179,6 +180,8 @@ export function reconcileFounderConsultSources(state: GameState): void {
     if (!source || source.cancelledAtFacilityTick !== null || ["completed", "cancelled"].includes(source.status)) {
       // Preserve the scored case for ordinary care attendance. An absent or
       // cancelled source must not leave a resource/attendance hold behind.
+      wakeEmployeeExit(state, encounter.consult.providerEmployeeId);
+      wakeEmployeeExitsForWork(state, encounter.id);
       delete encounter.consult;
       if (encounter.assignedRoomInstanceId && !state.rooms.some(room => room.id === encounter.assignedRoomInstanceId)) encounter.assignedRoomInstanceId = null;
     } else if (["app", "pediatric", "wound_ostomy"].includes(encounter.consult.kind)) {
@@ -186,7 +189,10 @@ export function reconcileFounderConsultSources(state: GameState): void {
       if (roomId) {
         encounter.consult.roomInstanceId = roomId;
         encounter.assignedRoomInstanceId = roomId;
-        if (source.providerReservation?.kind === "employee") encounter.consult.providerEmployeeId = source.providerReservation.employeeId;
+        if (source.providerReservation?.kind === "employee" && encounter.consult.providerEmployeeId !== source.providerReservation.employeeId) {
+          wakeEmployeeExit(state, encounter.consult.providerEmployeeId);
+          encounter.consult.providerEmployeeId = source.providerReservation.employeeId;
+        }
       } else if (!state.rooms.some(room => room.id === encounter.consult!.roomInstanceId)) encounter.assignedRoomInstanceId = null;
     }
   }

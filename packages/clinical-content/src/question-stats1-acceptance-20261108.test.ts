@@ -115,7 +115,16 @@ describe("stats1 exact manager acceptance and frozen identities",()=>{
        p === "packages/game-domain/src/room-capacity.ts" ||
        p === "packages/game-domain/src/room-upkeep-outages.ts") {
     expect(sourceSha256(readFileSync(url)), p).toBe(releasePins.get(p)?.sha256);
-   } else if (p === "packages/game-domain/src/room-upgrades.ts") {
+   } else if (p === "packages/game-domain/src/room-upgrades.ts" ||
+              p === "packages/game-domain/src/departure-risk-alerts.ts" ||
+              p === "packages/balance-config/src/schema.ts" ||
+              p === "packages/balance-config/src/staff-breaks.ts" ||
+              p === "packages/game-domain/src/diagnostic-orders.ts" ||
+              p === "packages/game-domain/src/employee-training.ts" ||
+              p === "packages/game-domain/src/level-five-support.ts" ||
+              p === "packages/game-domain/src/radiologist-read-income.ts" ||
+              p === "packages/game-domain/src/randomness.ts" ||
+              p === "packages/game-domain/src/staff-dispatch.ts") {
     expect(sourceSha256(readFileSync(url)), p).toBe(levelFiveBoundSourceSha256(p));
    } else {
     expect(createHash("sha256").update(beforeStats1AcceptanceSource(p, readFileSync(url, "utf8"))).digest("hex"), p).toBe(h);

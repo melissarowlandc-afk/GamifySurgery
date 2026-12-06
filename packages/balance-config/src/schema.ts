@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_PAY_STRAIN_POINTS, STAFF_WELFARE_POLICY } from "./staff-welfare";
 
 const stableIdSchema = z
   .string()
@@ -564,11 +565,62 @@ export const initialRoomSchema = z
   })
   .strict();
 
+const moralePointsSchema = z.number().min(0).max(100);
+const basisPointsSchema = z.number().int().min(0).max(10_000);
+const staffWelfareSchema = z.object({
+  breaks: z.object({
+    recoveryMorale: moralePointsSchema,
+    healthyBasisPoints: basisPointsSchema,
+    lowerMoraleBonusBasisPoints: basisPointsSchema,
+    fatigueAfterMinutes: z.number().int().positive(),
+    fatigueBonusBasisPoints: basisPointsSchema,
+  }).strict().refine(
+    ({ healthyBasisPoints, lowerMoraleBonusBasisPoints, fatigueBonusBasisPoints }) =>
+      healthyBasisPoints + lowerMoraleBonusBasisPoints + fatigueBonusBasisPoints <= 10_000,
+    { path: ["healthyBasisPoints"], message: "Combined staff break odds cannot exceed 100%." },
+  ).prefault(STAFF_WELFARE_POLICY.breaks),
+  pay: z.object({
+    trainingPremiumPerTier: z.number().min(0).max(1),
+    tenurePremiumPerDay: z.number().min(0).max(1),
+    tenureGraceDays: z.number().int().nonnegative(),
+    maximumTenurePremium: z.number().min(0).max(1),
+    initialGraceDays: z.number().int().nonnegative(),
+    reviewGraceDays: z.number().int().nonnegative(),
+    reviewPenaltyPerDay: moralePointsSchema,
+    maximumReviewPenalty: moralePointsSchema,
+    deficitTargetPoints: moralePointsSchema,
+    maximumStrainPoints: z.number().min(0).max(MAX_PAY_STRAIN_POINTS),
+    baseStrainPerDay: moralePointsSchema,
+    deficitStrainPerDay: moralePointsSchema,
+    surplusCushion: z.number().nonnegative(),
+    recoveryPerDay: moralePointsSchema,
+  }).strict(),
+  resignation: z.object({
+    warningMorale: moralePointsSchema,
+    recoveryMorale: moralePointsSchema,
+    riskMorale: moralePointsSchema,
+    criticalMorale: moralePointsSchema,
+    noticeShifts: z.number().int().positive(),
+    riskBasisPoints: basisPointsSchema,
+    criticalBasisPoints: basisPointsSchema,
+  }).strict()
+    .refine(
+      ({ criticalMorale, riskMorale, warningMorale, recoveryMorale }) =>
+        criticalMorale < riskMorale && riskMorale <= warningMorale && warningMorale < recoveryMorale,
+      { path: ["warningMorale"], message: "Staff resignation thresholds must be in increasing order." },
+    )
+    .refine(
+      ({ riskBasisPoints, criticalBasisPoints }) => riskBasisPoints <= criticalBasisPoints,
+      { path: ["criticalBasisPoints"], message: "Critical resignation odds must be at least the ordinary odds." },
+    ),
+}).strict().prefault(STAFF_WELFARE_POLICY);
+
 export const prototypeBalanceReleaseSchema = z
   .object({
     id: stableIdSchema,
     schemaVersion: z.literal(1),
     publicationStatus: z.literal("prototype_unpublished"),
+    staffWelfare: staffWelfareSchema,
     facility: z
       .object({
         gridWidth: z.number().int().positive(),

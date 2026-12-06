@@ -1,9 +1,9 @@
 import {
   beginPeriopNurseAttention, createPatientPixelAppearance, createPediatricFamily,
-  deserializeGameState, gameReducer,
-  getCurrentPeriopNurseAttention, getPeriopNurseStandingPoints, getRoomCareStations,
+  deserializeGameState, findCareAwareFacilityPath, gameReducer,
+  getCurrentPeriopNurseAttention, getPeriopNurseAttentionQueue, getPeriopNurseStandingPoints, getRoomCareStations,
   getRoomCompanionSeats, getRoomDefinition, getRoomNavigableTiles, getRotatedFootprint,
-  isEmployeeAssignedToOperationalRoom, isRoomOperationalForFacilityWork,
+  isEmployeeAssignedToOperationalRoom, isEmployeeAwayForTraining, isRoomOperationalForFacilityWork,
   pathServiceVisitorFromCurrentLocation,
   PROTOTYPE_DOMAIN_CONTEXT as context, serializeGameState, startServiceOperation,
   validateDoorPlacement, type GameState, type GridPoint, type ServiceOperationState,
@@ -228,6 +228,22 @@ export function authoredNursePoints(state: GameState, roomId: string): GridPoint
     getPeriopNurseStandingPoints(state, { periopBedReservation: { version: "periop-bed-reservation.v1", roomInstanceId: room.id, bedId: bed.id, endpoint: bed.patientAnchor } } as ServiceOperationState, context));
 }
 
+// Morale/pay design 174–176: judge FIFO from the work that a free nurse
+// could actually reach before the assignment minute.
+function assignableBed(state: GameState, operation: ServiceOperationState): boolean {
+  const roomId = operation.periopBedReservation?.roomInstanceId;
+  if (!roomId || !isRoomOperationalForFacilityWork(state, roomId, context)) return false;
+  const points = getPeriopNurseStandingPoints(state, operation, context).filter(point =>
+    !state.retailExternalActors.some(actor => actor.lifecycle !== "departed" &&
+      (samePoint(actor.location, point) || samePoint(actor.path.at(-1), point))));
+  return state.employees.some(nurse =>
+    nurse.staffRoleDefinitionId === "staff.periop_nurse" && !nurse.facilityTask && !isEmployeeAwayForTraining(nurse) &&
+    isEmployeeAssignedToOperationalRoom(state, nurse.id, context) &&
+    points.some(point =>
+      !state.employees.some(other => other.id !== nurse.id && (samePoint(other.location, point) || samePoint(other.path.at(-1), point))) &&
+      samePoint(findCareAwareFacilityPath(state, context, nurse.location, point, new Set([roomId])).at(-1), point)));
+}
+
 export class SharedSpaceCareMonitor {
   readonly completed = new Set<string>();
   readonly attended = new Set<string>();
@@ -253,7 +269,11 @@ export class SharedSpaceCareMonitor {
       const decrement = previous.remainingMinutes - task.remainingMinutes;
       if (decrement < 0 || decrement > tickDelta) this.violations.add(`Skipped/duplicated nursing minute for ${row.id}.`);
       if (!this.assignmentOrder.includes(row.id) && (task.employeeId || task.startedAtFacilityTick !== null || decrement > 0)) {
-        if (this.fixture.initialTasks.slice(0, index).some(older => !this.assignmentOrder.includes(older.id))) this.violations.add(`Younger work overtook an unassigned older patient: ${row.id}.`);
+        const earlier = new Set(this.fixture.initialTasks.slice(0, index).map(older => older.id));
+        const overtaken = getPeriopNurseAttentionQueue(this.prior).find(({ operation, task: older }) =>
+          earlier.has(operation.id) && !this.assignmentOrder.includes(operation.id) &&
+          older.readyAtFacilityTick! <= this.prior.facilityTick && assignableBed(this.prior, operation));
+        if (overtaken) this.violations.add(`Younger work overtook an assignable older patient: ${row.id} ahead of ${overtaken.operation.id}.`);
         this.assignmentOrder.push(row.id);
       }
       if (decrement > 0) {

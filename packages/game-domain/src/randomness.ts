@@ -14,6 +14,7 @@ export const RANDOM_STREAMS = {
   patientIdentity: "patient_identity",
   patientAppearance: "patient_appearance",
   staffAppearance: "staff_appearance",
+  staffWelfareBreaks: "staff_welfare_breaks",
   patientWalkout: "patient_walkout",
   routineArrivalTiming: "routine_arrival_timing",
   clinicalCaseSelection: "clinical_case_selection",

@@ -17,7 +17,7 @@ import {
   getRotatedFootprint,
   getRoomNavigationAnchor,
 } from "./spatial";
-import type { DomainContext, EmployeeState, GameState, GridPoint, PlacedRoom } from "./types";
+import type { DomainContext, EmployeeState, GameState, GridPoint, PlacedRoom, RoomUpgradeLevel } from "./types";
 import { getPlacedRoomIdleSpots } from "./employee-idle-spots";
 import { getAvailableEmployeeHomeRoom, getRoomStaffCapacity, reconcileImagingIdleSeats } from "./room-capacity";
 import { findRouteFromDisplacedLocationToRoom } from "./displaced-routing";
@@ -348,7 +348,7 @@ function reconcileEmployeeCareRoomRoute(
 export function advanceEmployeeMovement(
   state: GameState,
   context: DomainContext,
-): void {
+): { employeeIndex: number; trainingLevel: RoomUpgradeLevel }[] | undefined {
   reconcileImagingIdleSeats(state);
   reconcileReadingStations(state);
   const interval = context.balanceRelease.facility.staffMovementIntervalTicks;
@@ -356,9 +356,20 @@ export function advanceEmployeeMovement(
     return;
   }
 
-  for (const employee of state.employees) {
+  let trainingDue: { employeeIndex: number; trainingLevel: RoomUpgradeLevel }[] | undefined;
+  for (let employeeIndex = 0; employeeIndex < state.employees.length; employeeIndex++) {
+    const employee = state.employees[employeeIndex]!;
     // Training owns its protected travel, seated work and return lifecycle.
-    if (isEmployeeAwayForTraining(employee)) continue;
+    if (isEmployeeAwayForTraining(employee)) {
+      const session = employee.training;
+      // Snapshot the old tier for a possible completion in the training
+      // pass. The training controller still determines whether work finishes.
+      if (session?.stage === "training" &&
+          session.remainingMinutes <= Math.max(0, state.facilityTick - session.lastProgressAtFacilityTick)) {
+        (trainingDue ??= []).push({ employeeIndex, trainingLevel: employee.trainingLevel });
+      }
+      continue;
+    }
     if (clinicEmployeeWaitsForSeat(state, employee)) continue;
     if (reconcileEmployeeCareRoomRoute(state, employee, context)) {
       continue;
@@ -560,6 +571,7 @@ export function advanceEmployeeMovement(
     employee.path = path;
     employee.pathIndex = 0;
   }
+  return trainingDue;
 }
 
 function getGlp1NursePractitionerHomes(

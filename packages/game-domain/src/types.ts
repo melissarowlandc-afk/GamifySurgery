@@ -1419,6 +1419,15 @@ export interface EmployeeState {
   hiredAtFacilityTick: number;
   salaryPerExpenseInterval: number;
   morale: number;
+  /** A meaningful review after the later of hire and welfare adoption. */
+  payReviewAtTick?: number;
+  /** Prior highest salary while current pay is lower. */
+  payHighWater?: number;
+  /** Outstanding pay pressure in integer micro-points. */
+  payStrainU?: number;
+  /** Native notice fact. The optional phase marks paid or unpaid intent. */
+  /** Notice/paid intent keeps the unhappy-streak anchor. Unpaid intent keeps its first drain cutoff. */
+  resignationNotice?: [number] | [number, 1 | 2];
   trainingLevel: RoomUpgradeLevel;
   /** Paid training request/session; omitted in legacy campaigns and fixtures. */
   training?: EmployeeTrainingState | null;
@@ -1777,6 +1786,10 @@ export interface GameState {
   /** Inert optional foundation. Legacy/fresh saves do not acquire Level 5 evidence. */
   levelFive?: LevelFiveState;
   facilityTick: number;
+  /** The facility tick of the first accepted play under the welfare policy. */
+  staffWelfareStartedAtTick?: number;
+  /** A mid-shift pay settlement later than the derived shift/adoption tick. */
+  staffWelfareSettledAtTick?: number;
   paused: boolean;
   simulationSpeed: SimulationSpeed;
   cash: number;

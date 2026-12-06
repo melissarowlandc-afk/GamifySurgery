@@ -190,7 +190,7 @@ describe("M9 Level 0-4 intake behavior after the ordinary cap-5 switch", () => {
     expect(state).not.toHaveProperty("levelFive");
     state = gameReducer(state, { type: "SET_PAUSED", paused: false, operationId: "m9.legacy.play" });
     for (let i = 0; i < legacy.minutes; i++) state = gameReducer(state, { type: "ADVANCE_TICK", operationId: `m9.legacy.minute.${i}`, advancedAtRealMs: (i + 1) * 1000 });
-    expect(state).toEqual(row.after); expect(state).not.toHaveProperty("levelFive");
+    expect(state).toEqual({ ...row.after, staffWelfareStartedAtTick: 0 }); expect(state).not.toHaveProperty("levelFive");
     expect(PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.facility.maximumPlayableLevel).toBe(5);
   });
 });

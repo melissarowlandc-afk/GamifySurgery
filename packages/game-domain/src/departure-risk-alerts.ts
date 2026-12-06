@@ -35,15 +35,13 @@ export function patientDepartureRiskIsActive(
 export function projectedNextOperatingPostingCents(
   state: GameState,
   context: DomainContext,
+  hourlyCost = -getOperatingExpensePerFacilityHour(state, context),
 ): number {
   const minutesUntilPosting = Math.max(
     1,
     state.nextFinancialPostingTick - state.facilityTick,
   );
-  const hourlyExpense = Math.max(
-    0,
-    -getOperatingExpensePerFacilityHour(state, context),
-  );
+  const hourlyExpense = Math.max(0, hourlyCost);
   return Math.floor(
     (state.operatingAccrualSixtiethCents +
       hourlyExpense * 100 * minutesUntilPosting) /

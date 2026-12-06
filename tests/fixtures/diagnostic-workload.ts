@@ -12,11 +12,19 @@ import { getServiceIncomeLine } from "@gamify-surgery/balance-config";
 import {QUESTION_PROGRAM_BATCH3_RETAINED_CASES,QUESTION_SHIP_MANIFEST} from "@gamify-surgery/clinical-content";
 
 export function createDiagnosticWorkload(): { state: GameState; chartId: string } {
+  const retainedCheckpoints = JSON.parse(readFileSync(new URL("./level-five-integration-checkpoints-20261012.json", import.meta.url), "utf8"));
+  const retained = retainedCheckpoints["integration-lower-repeat"];
+  // Keep the full history through the real load boundary for the pressure fixture.
+  const history = deserializeGameState(JSON.stringify(retained), undefined, { compactHistory: false });
+  const setupMinutes = 12;
+  // End the live setup at the donor's clock so its original intervals and phase
+  // dependencies fit both this workload and the cloud opening derived from it.
+  const openingTick = Math.max(6760, history.facilityTick - setupMinutes);
   let state = createInitialGameState(PROTOTYPE_DOMAIN_CONTEXT, {
     campaignId: "campaign.synthetic.diagnostic-workload", campaignSeed: "diagnostic-workload", createdAtRealMs: 0,
   });
   const template = Object.values(state.encounters)[0]!;
-  state.facilityLevel = 3; state.facilityTick = 6760; state.paused = false;
+  state.facilityLevel = 3; state.facilityTick = openingTick; state.paused = false;
   state.cash = 100_000; state.cashCents = 10_000_000;
   state.serviceAppointmentsEnabled = false; state.nextRoutineArrivalTick = Number.MAX_SAFE_INTEGER;
   state.nextEmployeeDiscussionTick = Number.MAX_SAFE_INTEGER;
@@ -103,7 +111,7 @@ export function createDiagnosticWorkload(): { state: GameState; chartId: string 
   // Construct an already operating clinic using the real reducer, rather than
   // timing an artificial simultaneous start of nine independent service chains.
   // Keep queued work alongside dispatched/walking phases, as in the report.
-  for (let i = 0; i < 12; i++) state = gameReducer(state, { type: "ADVANCE_TICK", operationId: `synthetic.setup.${i}`, advancedAtRealMs: 1800000000000 + i * 1000 });
+  for (let i = 0; i < setupMinutes; i++) state = gameReducer(state, { type: "ADVANCE_TICK", operationId: `synthetic.setup.${i}`, advancedAtRealMs: 1800000000000 + i * 1000 });
   for (let i = 0; i < 2; i++) {
     const encounter = state.encounters[`synthetic.encounter.${i}`]!;
       const quote = planDiagnosticOrder(state, { orderId: `synthetic.order.${i}`, encounterId: encounter.id, serviceId: i ? "service.colonoscopy" : "service.endoscopy", resultKind: "visual" });
@@ -117,23 +125,11 @@ export function createDiagnosticWorkload(): { state: GameState; chartId: string 
   // Public retained QA history supplies authentic FSRS/audit payload at account
   // save scale. No private state, copied owner names, invented reviews or byte
   // padding. Keep current operational geometry/actors/orders independent.
-  const retainedCheckpoints = JSON.parse(readFileSync(new URL("./level-five-integration-checkpoints-20261012.json", import.meta.url), "utf8"));
-  const retained = retainedCheckpoints["integration-lower-repeat"];
-  // Deliberately exercise the full legacy history before the real load/retire
-  // boundary; compaction must not silently shrink this pressure fixture.
-  const history = deserializeGameState(JSON.stringify(retained), undefined, { compactHistory: false });
-  const clockOffset = history.facilityTick - state.facilityTick;
-  const historyClock = <T,>(value: T, key = ""): T => {
-    if (typeof value === "number" && (key === "facilityTick" || key === "dueTick" || key.endsWith("AtTick") || key.endsWith("FacilityTick"))) return Math.max(0, value - clockOffset) as T;
-    if (value === null || typeof value !== "object" || key === "frozenCase") return value;
-    if (Array.isArray(value)) return value.map(entry => historyClock(entry)) as T;
-    return Object.fromEntries(Object.entries(value).map(([field, entry]) => [field, historyClock(entry, field)])) as T;
-  };
   const filed = Object.fromEntries(Object.entries(history.encounters).filter(([, encounter]) =>
     (encounter.lifecycle === "resolved" || encounter.lifecycle === "resolved_summary_available") &&
     encounter.patientLocation === null && encounter.patientMovement === null &&
     (!encounter.pendingResult?.diagnosticTiming || !hasOutstandingDiagnosticWork(encounter.pendingResult.diagnosticTiming))));
-  state.encounters = { ...historyClock(filed), ...state.encounters };
+  state.encounters = { ...filed, ...state.encounters };
   // A new retained run can include a filed pediatric child. Carry its departed
   // family record with that historical encounter instead of creating an orphan
   // when the synthetic operational geometry is combined with retained history.
@@ -143,7 +139,7 @@ export function createDiagnosticWorkload(): { state: GameState; chartId: string 
     if (!family || family.phase !== "departed" || family.child.kind !== "encounter" || family.child.id !== encounter.id)
       throw new Error("Synthetic retained pediatric history requires its exact departed family");
     state.pediatricFamilies ??= {};
-    state.pediatricFamilies[family.id] = historyClock(family);
+    state.pediatricFamilies[family.id] = family;
   }
   // Keep the original 18-row historical pressure even when a shorter rebound
   // journey retains fewer rows in its final snapshot. Earlier checkpoints are
@@ -159,13 +155,13 @@ export function createDiagnosticWorkload(): { state: GameState; chartId: string 
     historicalServices.push(operation); historicalServiceIds.add(operation.id);
   }
   if (historicalServices.length !== 18) throw new Error("Synthetic workload requires 18 unique real historical service records");
-  state.serviceOperations.push(...historyClock(historicalServices));
-  state.learningHistories = { ...state.learningHistories, ...historyClock(history.learningHistories) };
+  state.serviceOperations.push(...historicalServices);
+  state.learningHistories = { ...state.learningHistories, ...history.learningHistories };
   state.schedulerPins = history.schedulerPins;
-  state.reviewIntents = historyClock(history.reviewIntents);
-  state.settlements = historyClock(history.settlements);
-  state.serviceIncomeReceipts = historyClock(history.serviceIncomeReceipts);
-  state.events = historyClock(history.events);
+  state.reviewIntents = history.reviewIntents;
+  state.settlements = history.settlements;
+  state.serviceIncomeReceipts = history.serviceIncomeReceipts;
+  state.events = history.events;
   for (const [key, value] of Object.entries(history)) if (key.endsWith("Sequence") && typeof value === "number") {
     (state as unknown as Record<string, unknown>)[key] = Math.max(value, Number((state as unknown as Record<string, unknown>)[key] ?? 0));
   }

@@ -1,5 +1,6 @@
 import { getServiceIncomeLine, getEmployeeTrainingPercent } from "@gamify-surgery/balance-config";
 import { PROTOTYPE_DOMAIN_CONTEXT } from "./context";
+import { employeeCanAcceptWork } from "./employee-exit";
 import { getAppAppointmentTrainingFee } from "./employee-training-effects";
 import { getRoomDefinition, isEmployeeAssignedToOperationalRoom, isRoomOperationalForFacilityWork } from "./selectors";
 import { getOccupiedTiles } from "./spatial";
@@ -40,7 +41,7 @@ export function getAppAppointmentHomes(state: GameState, context: DomainContext 
   if (state.facilityLevel < 4) return [];
   return state.rooms.filter(room => room.roomDefinitionId === appAppointmentRoomDefinitionId(lineId) &&
     isRoomOperationalForFacilityWork(state, room.id, context) && state.employees.some(employee =>
-      employee.staffRoleDefinitionId === "staff.app" && employee.homeRoomInstanceId === room.id &&
+      employee.staffRoleDefinitionId === "staff.app" && employee.homeRoomInstanceId === room.id && employeeCanAcceptWork(state, employee, context) &&
       isEmployeeAssignedToOperationalRoom(state, employee.id, context)))
     .map(room => room.id).sort();
 }

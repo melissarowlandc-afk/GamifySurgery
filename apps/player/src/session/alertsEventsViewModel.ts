@@ -33,6 +33,7 @@ import { LEVEL_FIVE_INSPECTION_UNLOCK_EVENT_ID, LEVEL_FIVE_INSPECTION_UNLOCK_TIP
 import { canRecommendAdvertising, getClinicAlertActionProblem, hasInstalledTelehealthCoverage } from "./clinicAlertActions";
 import { ambientSpeaker, clinicFeedSpeaker, problemOnlyActionCopy, supersededConditionOccurrenceIds } from "./clinicFeedPresentation";
 import { readClinicBoardInputs, readClinicFeedFacility, readClinicFeedSources, type ClinicFeedFacility, type ClinicFeedSources } from "./clinicFeedInputs";
+import { readActiveStaffNotices, type ActiveStaffNotice } from "./staffWelfareView";
 import { sameViewValue } from "./viewSectionValues";
 export { hasInstalledTelehealthCoverage } from "./clinicAlertActions";
 
@@ -275,7 +276,8 @@ function readTipQuotes(state: GameState): TipQuote[] {
   return history.flatMap(receipt => {
     const key = `${receipt.tipId}|${receipt.targetKey}`;
     const candidate = latestTipIds.get(key) === receipt.id ? candidates.get(key) : undefined;
-    return candidate?.action ? [{ receiptId: receipt.id, action: candidate.action, actionLabel: candidate.actionLabel }] : [];
+    return candidate?.action && receipt.tipId !== "tip.staff.salary"
+      ? [{ receiptId: receipt.id, action: candidate.action, actionLabel: candidate.actionLabel }] : [];
   });
 }
 
@@ -382,8 +384,13 @@ function canOpenPatient(state: GameState, encounterId: string) {
   return !getClinicAlertActionProblem(state, { kind: "open_chart", encounterId });
 }
 
-/** Feed projection is distinct from admission; M3 supplies ordinary tip rows here. */
-export function createClinicFeedView(state: GameState, projectedNeeds?: NeedsYouItemView[], input?: FeedRead): MessageBoardItemView[] {
+/** Feed projection is distinct from admission. Active staff notices come from the roster. */
+export function createClinicFeedView(
+  state: GameState,
+  projectedNeeds?: NeedsYouItemView[],
+  input?: FeedRead,
+  welfareNotices = readActiveStaffNotices(state),
+): MessageBoardItemView[] {
   const needs = projectedNeeds ?? createNeedsYouView(state);
   const livePatients = new Set(needs.flatMap((card) => card.pin?.kind === "patient" ? [card.pin.id] : []));
   const watch = <T>(read: (clinic: GameState, target: string) => T, target = "", wallClock = false): T => {
@@ -538,17 +545,37 @@ export function createClinicFeedView(state: GameState, projectedNeeds?: NeedsYou
   }
   const tipQuotes = new Map((input?.tipQuotes ?? readTipQuotes(state)).map(quote => [quote.receiptId, quote]));
   for (const receipt of state.alertHumor.guidanceTips?.history ?? []) {
+    if (receipt.tipId === "tip.staff.salary") {
+      const employee = state.employees.find(candidate => candidate.id === receipt.targetKey);
+      if (employee && !employee.resignationNotice) {
+        feed.push({ id: receipt.id, rowKind: "tip", category: "guidance", priority: "informational", speaker: receipt.speaker,
+          message: `Review ${employee.displayName}’s current and expected pay.`, sortKey: receipt.emittedAtTick,
+          timeLabel: facilityTimeLabel(state, receipt.emittedAtTick), showAttentionMarker: false,
+          guidanceTopicIds: guidanceTopicsForTip(state, receipt.tipId),
+          targetType: "employee", targetId: employee.id, actionLabel: "Review pay" });
+      }
+      continue;
+    }
     const candidate = tipQuotes.get(receipt.id);
     feed.push({ id: receipt.id, rowKind: "tip", category: "guidance", priority: "informational", speaker: receipt.speaker,
       message: receipt.message, sortKey: receipt.emittedAtTick, timeLabel: facilityTimeLabel(state, receipt.emittedAtTick),
       guidanceTopicIds: guidanceTopicsForTip(state, receipt.tipId, candidate?.action),
       showAttentionMarker: false, ...(candidate?.action ? { action: { ...candidate.action, tip: { id: receipt.tipId, targetKey: receipt.targetKey } }, actionLabel: candidate.actionLabel } : {}) });
   }
-  return feed.map((item) => ({ ...item, speaker: item.rowKind === "resolved" ? "Handled" : item.speaker,
+  const history: MessageBoardItemView[] = feed.map((item) => ({ ...item, speaker: item.rowKind === "resolved" ? "Handled" : item.speaker,
     guidanceTopicIds: item.guidanceTopicIds ?? (item.action?.kind === "place_room" && item.action.definitionId === "room.examination" ? ["exam-placement"]
       : item.action?.kind === "restore_access" && state.rooms.some((room) => room.id === (item.action as {roomId: string}).roomId && room.roomDefinitionId === "room.examination") ? ["exam-access"] : undefined),
     message: item.action && item.rowKind !== "tip" ? problemOnlyActionCopy(item.message) : item.message,
   })).sort((left, right) => (left.sortKey ?? 0) - (right.sortKey ?? 0)).slice(-80);
+  for (const notice of welfareNotices) {
+    const unpaid = notice.cause === "Unpaid payroll";
+    history.push({ id: `staff-notice.${notice.id}`, rowKind: "staff_notice", category: "action_required",
+      priority: "action_required", persistent: true, showAttentionMarker: true, speaker: unpaid ? "Finance" : "Staff",
+      message: `${notice.name} · ${notice.badge}. ${notice.cause}.`, sortKey: notice.atTick,
+      timeLabel: facilityTimeLabel(state, notice.atTick), targetType: unpaid ? "money" : "employee",
+      targetId: unpaid ? undefined : notice.id, actionLabel: unpaid ? "Show money" : "Open employee" });
+  }
+  return history;
 }
 
 export interface ClinicAlertReuse {
@@ -558,6 +585,7 @@ export interface ClinicAlertReuse {
     facility: ReturnType<typeof readClinicFeedFacility>;
     board: ReturnType<typeof readClinicBoardInputs>;
     appHiring: ReturnType<typeof appHiringTipInputs>;
+    welfareNotices: readonly ActiveStaffNotice[];
     feed: FeedRead;
     clock?: FeedClock;
     view: MessageBoardItemView[];
@@ -566,13 +594,14 @@ export interface ClinicAlertReuse {
 
 export function projectClinicAlerts(
   state: GameState, progression: ReturnType<typeof getFacilityProgressionStatus>, cache?: ClinicAlertReuse,
-  projectedFacility?: ClinicFeedFacility,
+  projectedFacility?: ClinicFeedFacility, welfareNotices = readActiveStaffNotices(state), hourlyOperatingCost?: number,
 ): { messages: MessageBoardItemView[]; needsYou: NeedsYouItemView[] } {
+  const posting = cache || state.employees.length
+    ? projectedNextOperatingPostingCents(state, PROTOTYPE_DOMAIN_CONTEXT, hourlyOperatingCost) : 0;
   if (!cache) {
-    const needsYou = createNeedsYouView(state);
-    return { messages: createClinicFeedView(state, needsYou), needsYou };
+    const needsYou = createNeedsYouView(state, readNeedsYouInputs(state, posting));
+    return { messages: createClinicFeedView(state, needsYou, undefined, welfareNotices), needsYou };
   }
-  const posting = projectedNextOperatingPostingCents(state, PROTOTYPE_DOMAIN_CONTEXT);
   const inputs = readNeedsYouInputs(state, state.employees.length ? posting : 0);
   if (!cache.needsYou || !sameViewValue(cache.needsYou.inputs, inputs)) {
     cache.needsYou = { inputs, view: createNeedsYouView(state, inputs) };
@@ -586,15 +615,16 @@ export function projectClinicAlerts(
   const sameSources = old && sources === old.sources && facility === old.facility;
   const tipQuotes = sameSources && appHiring !== undefined && sameViewValue(appHiring, old.appHiring)
     ? old.feed.tipQuotes : readTipQuotes(state);
-  if (sameSources && sameViewValue(board, old.board) && sameViewValue(tipQuotes, old.feed.tipQuotes) &&
+  if (sameSources && sameViewValue(welfareNotices, old.welfareNotices) &&
+    sameViewValue(board, old.board) && sameViewValue(tipQuotes, old.feed.tipQuotes) &&
     old.feed.checks.every(check => sameViewValue(check.value, check.read(state, check.target)))) {
     if (old.clock && (old.clock.histories !== state.learningHistories || clinicFeedClockHasChanged(cache))) old.clock = readFeedClock(state);
     return { messages: old.view, needsYou };
   }
 
   const feed: FeedRead = { tipQuotes, checks: [], usesWallClock: false };
-  const messages = createClinicFeedView(state, needsYou, feed);
-  cache.messages = { sources, facility, board, appHiring, feed, view: messages,
+  const messages = createClinicFeedView(state, needsYou, feed, welfareNotices);
+  cache.messages = { sources, facility, board, appHiring, welfareNotices, feed, view: messages,
     clock: feed.usesWallClock ? readFeedClock(state) : undefined };
   return { messages, needsYou };
 }

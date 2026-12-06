@@ -7,6 +7,7 @@ import { advanceEmployeeMovement, advanceLevelThreeSupport, advancePatientAmenit
   findLevelFiveSupportPath, getClinicSatisfaction, type GameState, type RoomUpgradeLevel } from "../src";
 import { createPediatricFamilyFixture } from "../../../tests/fixtures/pediatric-families";
 import { createLevelFiveStateQaContext, createLevelFiveStateQaState } from "../../../tests/fixtures/level-five-state";
+import { day, legacySave } from "./staff-welfare.fixture";
 
 const context = createLevelFiveStateQaContext();
 const levels = [1, 2, 3, 4, 5] as const;
@@ -17,7 +18,7 @@ const garden = (state: GameState) => state.rooms.find(room => room.roomDefinitio
 const gym = (state: GameState) => state.rooms.find(room => room.roomDefinitionId === "room.staff_gym")!;
 const patientId = "encounter.level5.support.0";
 
-function gymFixture(level: RoomUpgradeLevel = 1): GameState {
+function gymFixture(level: RoomUpgradeLevel = 1, scheduled?: "scheduled"): GameState {
   const state = createLevelFiveStateQaState("rooms", context);
   gym(state).upgradeLevel = level;
   const employee = state.employees[0]!;
@@ -27,6 +28,9 @@ function gymFixture(level: RoomUpgradeLevel = 1): GameState {
   state.nextEmployeeDiscussionTick = state.nextExternalRetailOpportunityTick = Number.MAX_SAFE_INTEGER;
   state.retailNextOpportunityTicks[`employee:${employee.id}`] = Number.MAX_SAFE_INTEGER;
   state.retailNextOpportunityTicks["founder:founder"] = Number.MAX_SAFE_INTEGER;
+  // Morale/pay design 188–190: prime the affected gym tests with the actual
+  // shift-zero offer at minute 101. Other fixture users keep their setup.
+  if (scheduled) return waitForBreaks({ ...legacySave(state), campaignSeed: "t0b.gym.45" }, 2);
   advanceLevelThreeSupport(state, context);
   return state;
 }
@@ -38,8 +42,21 @@ function twoGymContacts(): GameState {
     employee.morale = 60; employee.facilityTask = null;
     employee.path = [{ ...employee.location }]; employee.pathIndex = 0;
   }
-  advanceLevelThreeSupport(state, context);
+  // Morale/pay design 188–191: both offers at 101 and 102 precede either completion.
+  return waitForBreaks({ ...legacySave(state), campaignSeed: "t0b.gym-pair.7039" }, 3);
+}
+
+function waitForBreaks(state: GameState, minutes: number): GameState {
+  const active = () => state.employees.every(employee => employee.facilityTask?.kind === "take_break");
+  for (let minute = 0; minute < minutes && !active(); minute++) state = fullTicks(state, 1);
+  expect(active(), "employees have real accepted break tasks").toBe(true);
   return state;
+}
+
+// Morale/pay design 188–190 permits recording an interrupted attempt. Retain
+// the old no-reward and seat-release witnesses separately.
+function expectInterruptedStamp(last: number | null | undefined, started: number, observed: number) {
+  expect(last == null || (last >= started && last <= observed)).toBe(true);
 }
 
 function supportMinutes(state: GameState, minutes: number): void {
@@ -85,15 +102,17 @@ describe("Founder ownership: effective, reversible, never stored twice", () => {
     expect(state.employees[0]!.morale).toBe(stored);
     expect(getEmployeeEffectiveMorale(reload(state), state.employees[0]!)).toBe(stored);
   });
-  it("retains the salary normalization rule separately, including repeated commands and clamps", () => {
+  it("credits a historic raise against existing wellbeing, including repeated commands and clamps", () => {
     let state = gymFixture(1); founder(state).upgradeLevel = 5;
     const employee = state.employees[0]!, role = context.balanceRelease.facility.staffRoleDefinitions.find(role => role.id === employee.staffRoleDefinitionId)!;
-    const command = { type: "SET_EMPLOYEE_SALARY" as const, operationId: "m3.salary", employeeId: employee.id, salaryPerExpenseInterval: role.salaryPerExpenseInterval + role.salaryAdjustmentStep };
+    // Morale/pay design 125, 133–135: a new historic step adds to earned wellbeing.
+    const wellbeing = employee.morale;
+    const command = { type: "SET_EMPLOYEE_SALARY" as const, operationId: "m3.salary", employeeId: employee.id, salaryPerExpenseInterval: employee.salaryPerExpenseInterval + role.salaryAdjustmentStep };
     state = gameReducer(state, command, context); const once = serializeGameState(state);
     state = gameReducer(state, command, context);
     expect(serializeGameState(state)).toBe(once);
-    expect(state.employees[0]!.morale).toBe(role.baseMorale + role.moralePerSalaryStep);
-    expect(getEmployeeEffectiveMorale(state, state.employees[0]!)).toBe(role.baseMorale + role.moralePerSalaryStep + 10);
+    expect(state.employees[0]!.morale).toBe(wellbeing + role.moralePerSalaryStep);
+    expect(getEmployeeEffectiveMorale(state, state.employees[0]!)).toBe(wellbeing + role.moralePerSalaryStep + 10);
     state.employees[0]!.morale = 99; expect(getEmployeeEffectiveMorale(state, state.employees[0]!)).toBe(100);
     state.employees = []; expect(getAverageEffectiveStaffMorale(state)).toBeNull();
   });
@@ -249,16 +268,21 @@ describe("Garden: real adult use, five-minute rest, frozen once-only visit witne
 
 describe("Gym: one shared break policy, contacts, payroll and cooldown", () => {
   it("preempts an optional gym break for arriving care demand without earning a partial reward", () => {
-    const state = gymFixture(5), employee = state.employees[0]!, before = employee.morale;
+    const state = gymFixture(5, "scheduled"), employee = state.employees[0]!, before = employee.morale;
+    const started = employee.facilityTask!.startedAtFacilityTick;
     const adult = createLevelFiveStateQaState("support", context).encounters[patientId]!;
     adult.checkInStatus = "awaiting_staff"; state.encounters[adult.id] = adult;
     supportMinutes(state, 1);
-    expect(employee.facilityTask).toBeNull(); expect(employee.morale).toBe(before); expect(employee.lastBreakAtFacilityTick).toBe(state.facilityTick);
+    expect(employee.facilityTask).toBeNull(); expect(employee.morale).toBe(before);
+    expect(employee.lastBreakAtFacilityTick).toBeGreaterThanOrEqual(started);
+    expect(employee.lastBreakAtFacilityTick).toBeLessThanOrEqual(state.facilityTick);
   });
   it.each(levels)("uses a real route, earns +5..+13 at tier %s and does not replay after load", tier => {
-    let state = gymFixture(tier); const task = state.employees[0]!.facilityTask!, baseline = state.employees[0]!.morale;
-    expect(task).toMatchObject({ kind: "take_break", seatId: "benchSeat", workMinutesRemaining: 15, roomUpgradeBreakBenefit: { roomDefinitionId: "room.staff_gym", upgradeLevel: tier, moraleGain: 5 + (tier - 1) * 2 } });
-    expect(state.employees[0]!.path.at(-1)).toEqual(getLevelFiveSupportTarget(gym(state), "benchSeat"));
+    let state = gymFixture(tier, "scheduled"); const task = state.employees[0]!.facilityTask!, baseline = state.employees[0]!.morale;
+    // Morale/pay design 191 permits either reachable authored contact.
+    expect(["benchSeat", "stretchSpot"]).toContain(task.seatId);
+    expect(task).toMatchObject({ kind: "take_break", workMinutesRemaining: 15, roomUpgradeBreakBenefit: { roomDefinitionId: "room.staff_gym", upgradeLevel: tier, moraleGain: 5 + (tier - 1) * 2 } });
+    expect(state.employees[0]!.path.at(-1)).toEqual(getLevelFiveSupportTarget(gym(state), task.seatId as "benchSeat" | "stretchSpot"));
     supportMinutes(state, 2); state = reload(state); gym(state).upgradeLevel = 5;
     for (let n = 0; n < 100 && state.employees[0]!.facilityTask; n++) supportMinutes(state, 1);
     expect(state.employees[0]!.morale).toBe(baseline + 5 + (tier - 1) * 2);
@@ -268,7 +292,7 @@ describe("Gym: one shared break policy, contacts, payroll and cooldown", () => {
     expect(state.employees[0]!.lastBreakAtFacilityTick).toBe(completedAt);
   });
   it("does not offer an ordinary break before the same 480-minute cooldown and leaves its seven seats intact", () => {
-    let state = gymFixture(1); supportMinutes(state, 100);
+    let state = gymFixture(1, "scheduled"); supportMinutes(state, 100);
     const completed = state.employees[0]!.lastBreakAtFacilityTick!;
     state = gameReducer(state, { type: "PLACE_ROOM", operationId: "m3.break.room", roomId: "room.m3.break", roomDefinitionId: "room.staff_break", x: 14, y: 18 }, context);
     // Synthetic access extension to the existing support hall, avoiding QA layout overlap.
@@ -276,19 +300,24 @@ describe("Gym: one shared break policy, contacts, payroll and cooldown", () => {
     state.rooms.push({ id: "room.m3.hall.link", roomDefinitionId: "room.hallway", x: 22, y: 21, orientation: 0, doorSide: null, upgradeLevel: 1 });
     state = gameReducer(state, { type: "PLACE_DOOR", operationId: "m3.break.door", doorId: "door.m3.break", roomId: "room.m3.break", side: "south", offset: 2 }, context);
     state.doors = state.doors.filter(door => door.roomId !== gym(state).id);
-    supportMinutes(state, Math.max(0, completed + 479 - state.facilityTick));
+    state = fullTicks(state, Math.max(0, completed + 479 - state.facilityTick));
     expect(state.employees[0]!.facilityTask).toBeNull();
-    supportMinutes(state, 1);
+    // Morale/pay design 184, 188–190: expiry opens eligibility and a later
+    // shift's due recovery offer can use the remaining operational room.
+    state = waitForBreaks(state, day);
     expect(state.employees[0]!.facilityTask).toMatchObject({ kind: "take_break", targetId: "room.m3.break", roomUpgradeBreakBenefit: { baselineMoraleGain: 5 } });
   });
-  it("shares two distinct contacts, cancels lost access without morale/cooldown and cannot duplicate claims on reload", () => {
+  it("shares two distinct contacts, cancels lost access without reward and cannot duplicate claims on reload", () => {
     let state = twoGymContacts();
-    expect(state.employees.map(employee => employee.facilityTask?.seatId)).toEqual(["benchSeat", "stretchSpot"]);
+    // Morale/pay design 191: both real contacts remain exclusive.
+    expect(state.employees.map(employee => employee.facilityTask?.seatId).sort()).toEqual(["benchSeat", "stretchSpot"]);
     const baseline = state.employees.map(employee => employee.morale);
+    const starts = state.employees.map(employee => employee.facilityTask!.startedAtFacilityTick);
     state.doors = state.doors.filter(door => door.roomId !== gym(state).id);
     state = reload(state); supportMinutes(state, 80);
     expect(state.employees.map(employee => employee.morale)).toEqual(baseline);
-    expect(state.employees.every(employee => employee.lastBreakAtFacilityTick === null && employee.facilityTask === null)).toBe(true);
+    expect(state.employees.every(employee => employee.facilityTask === null)).toBe(true);
+    state.employees.forEach((employee, index) => expectInterruptedStamp(employee.lastBreakAtFacilityTick, starts[index]!, state.facilityTick));
   });
   it("rejects duplicate gym contacts, altered frozen gains and replayable completion tasks on reload", () => {
     const state = twoGymContacts(), raw = JSON.parse(serializeGameState(state));
@@ -301,7 +330,8 @@ describe("Gym: one shared break policy, contacts, payroll and cooldown", () => {
     expect(() => deserializeGameState(JSON.stringify(replay), context)).toThrow(/gym break contract/);
   });
   it("retains a blocked gym employee at the native contact, then uses the approved exit after access returns", () => {
-    let state = gymFixture(5);
+    let state = gymFixture(5, "scheduled");
+    const started = state.employees[0]!.facilityTask!.startedAtFacilityTick;
     while (state.employees[0]!.pathIndex < state.employees[0]!.path.length - 1) supportMinutes(state, 1);
     const location = { ...state.employees[0]!.location }, doors = state.doors.filter(door => door.roomId === gym(state).id), morale = state.employees[0]!.morale;
     state.doors = state.doors.filter(door => door.roomId !== gym(state).id);
@@ -309,15 +339,18 @@ describe("Gym: one shared break policy, contacts, payroll and cooldown", () => {
     expect(state.employees[0]!.location).toEqual(location); expect(state.employees[0]!.facilityTask).toBeNull();
     state.doors.push(...doors); supportMinutes(state, 1);
     expect(state.employees[0]!.path.some(point => !Number.isInteger(point.x) || !Number.isInteger(point.y))).toBe(true);
-    expect(state.employees[0]!.morale).toBe(morale); expect(state.employees[0]!.lastBreakAtFacilityTick).toBeNull();
+    expect(state.employees[0]!.morale).toBe(morale);
+    expectInterruptedStamp(state.employees[0]!.lastBreakAtFacilityTick, started, state.facilityTick);
   });
   it("interrupts and refunds no use award on sale or firing, and payroll continues during real travel/work", () => {
-    let state = gymFixture(5); supportMinutes(state, 15);
+    let state = gymFixture(5, "scheduled"); supportMinutes(state, 15);
+    const started = state.employees[0]!.facilityTask!.startedAtFacilityTick;
     const baseline = state.employees[0]!.morale, id = gym(state).id;
     state = gameReducer(state, { type: "SELL_ROOM", operationId: "m3.sell.gym", roomId: id }, context);
     expect(state.employees[0]!.facilityTask).toBeNull(); state = reload(state); supportMinutes(state, 80);
-    expect(state.employees[0]!.morale).toBe(baseline); expect(state.employees[0]!.lastBreakAtFacilityTick).toBeNull();
-    state = gymFixture(5); state = fullTicks(state, 20);
+    expect(state.employees[0]!.morale).toBe(baseline);
+    expectInterruptedStamp(state.employees[0]!.lastBreakAtFacilityTick, started, state.facilityTick);
+    state = gymFixture(5, "scheduled"); state = fullTicks(state, 20);
     expect(state.totalOperatingExpenses).toBeGreaterThan(0);
     const employeeId = state.employees[0]!.id;
     state = gameReducer(state, { type: "FIRE_EMPLOYEE", operationId: "m3.fire", employeeId }, context);
@@ -348,7 +381,9 @@ describe("Approved support-door routing", () => {
 
 describe("Integrated support preview/save behavior", () => {
   it("runs both actual support tasks through the full reducer while inspection and unrelated mechanics remain dormant", () => {
-    let state = createLevelFiveStateQaState("support", context);
+    // Morale/pay design 188–190: at least one of the early seeded offers has
+    // time to complete inside the original integrated support window.
+    let state: GameState = { ...legacySave(createLevelFiveStateQaState("support", context)), campaignSeed: "t0b.gym-pair.7039" };
     state = fullTicks(state, 65); state = reload(state); state = fullTicks(state, 10);
     expect(Object.values(state.encounters).filter(encounter => encounter.gardenVisitBenefit)).toHaveLength(2);
     expect(state.employees.some(employee => employee.lastBreakAtFacilityTick !== null)).toBe(true);

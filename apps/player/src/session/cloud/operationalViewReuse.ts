@@ -41,7 +41,8 @@ export class OperationalViewReuse {
       view = reuse ? {
         ...old.view,
         ...(clinicFeedClockHasChanged(this.sections.alerts) ? withSettledStateQueries(state, () =>
-          projectClinicAlerts(state, getFacilityProgressionStatus(state), this.sections.alerts, this.sections.facility)) : {}),
+          projectClinicAlerts(state, getFacilityProgressionStatus(state), this.sections.alerts, this.sections.facility,
+            this.sections.alerts.messages?.welfareNotices)) : {}),
         facility: { ...old.view.facility, camera: args[6] === undefined ? { zoom: 1, panX: 0, panY: 0 } : args[6] },
         patientAvailabilityGuidance: createPatientAvailabilityGuidance(state, asOfRealMs),
       } : withPlayerViewSections(state, this.sections, () => createOperationalPlayerView(state, args, asOfRealMs));

@@ -61,7 +61,7 @@ describe("M10 ordinary Level 5 launch", () => {
     expect(report.outcome).toBe("completed");
     expect(report.observedActiveMinutes).toBe(3000);
     expect(report.qualifyingScoredPatientCount).toBe(49);
-    expect(report.rawTotalScore).toBe(62.55304878482169);
+    expect(report.rawTotalScore).toBe(61.95887529747691);
     expect(report.categories).toHaveLength(10);
     expect(state.levelFive!.progress.gameFinished!.firstCompletedReport).toEqual(report);
     expect(state.levelFive!.inspectionPresentation.actors).toHaveLength(0);

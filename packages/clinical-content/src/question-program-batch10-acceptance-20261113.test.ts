@@ -172,8 +172,20 @@ describe("batch10 exact whole-case procedure and salvage acceptance", () => {
         const liveBytes = readFileSync(sourceUrl);
         expect(sha(liveBytes), record.path + " exact live source").toBe(releasePins.get(record.path)?.sha256);
         if (record.path === founderPath) {
+          const beforeEmployeeExit = liveBytes.toString("utf8")
+            .replace('import { wakeEmployeeExit, wakeEmployeeExitsForWork } from "./employee-exit";\n', "")
+            .replace("      wakeEmployeeExit(state, encounter.consult.providerEmployeeId);\n      wakeEmployeeExitsForWork(state, encounter.id);\n", "")
+            .replace([
+              '        if (source.providerReservation?.kind === "employee" && encounter.consult.providerEmployeeId !== source.providerReservation.employeeId) {',
+              "          wakeEmployeeExit(state, encounter.consult.providerEmployeeId);",
+              "          encounter.consult.providerEmployeeId = source.providerReservation.employeeId;",
+              "        }",
+            ].join("\n"), '        if (source.providerReservation?.kind === "employee") encounter.consult.providerEmployeeId = source.providerReservation.employeeId;');
+          expect(sha(Buffer.from(beforeEmployeeExit)), "Exact accepted pre-morale founder source").toBe(
+            "58c5974d7772d45df717904d8f0622a00e521e8e2acf054c2c0531dd202c0413",
+          );
           // Reverse the accepted pediatric still changes to recover the Batch 10 postimage.
-          current = Buffer.from(liveBytes.toString("utf8")
+          current = Buffer.from(beforeEmployeeExit
             .replace('import { isCompatiblePediatricStill } from "./characterStillCatalog";\n', "")
             .replace('saved.childStillId !== operation.appearance?.stillId ||\n        (["profileId", "childName", "parentName"',
               '(["profileId", "childName", "childStillId", "parentName"')

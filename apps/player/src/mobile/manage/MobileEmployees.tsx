@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { PROTOTYPE_DOMAIN_CONTEXT } from "@gamify-surgery/game-domain";
 import { formatFacilityDuration } from "../../session/facilityDuration";
 import { PixelAvatar } from "../../ui/PixelAvatar";
+import { StaffPayDetails } from "../../ui/StaffPayDetails";
 import type { StaffMemberView, StaffRoleGroupView } from "../../ui/types";
 import type { MobileManageProps } from "./MobileManage";
 import { MobileManageSheet } from "./MobileManageSheet";
@@ -69,6 +70,7 @@ export function MobileEmployees(props: EmployeesProps) {
     return props.ownedRooms?.find(candidate => candidate.id === homeId)?.displayName ?? room?.buildLabel ?? room?.displayName ?? "Room unavailable";
   };
   const employeeStatus = (member: StaffMemberView) => {
+    if (member.welfareNotice) return member.welfareNotice.badge;
     // Reuse the game's configured unhappy-staff boundary for a presentation marker.
     if (member.moralePercent <= PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.patientSatisfaction.unhappyStaffMoraleThreshold) return "Low morale";
     if (member.training && !["idle", "max_level"].includes(member.training.status)) return member.training.statusLabel;
@@ -88,7 +90,7 @@ export function MobileEmployees(props: EmployeesProps) {
     <EmployeeDetails employee={employee} home={homeLabel(employee.id)} highlighted={employee.id === props.highlightedEmployeeId}
       trainingAvailable={Boolean(props.staffTraining)} confirmation={confirmation?.employeeId === employee.id ? confirmation.kind : null}
       onConfirmation={kind => setConfirmation(kind ? { employeeId: employee.id, kind } : null)} callbacks={props} />
-    {employeeStatus(employee) ? <p className="mobile-manage-note" role="status">{employeeStatus(employee)}</p> : null}
+    {!employee.welfareNotice && employeeStatus(employee) ? <p className="mobile-manage-note" role="status">{employeeStatus(employee)}</p> : null}
     {!props.staffTraining ? <p className="mobile-manage-note">Build a Training Room to train employees.</p> : null}
     <p className="mobile-manage-note">Home assignments are managed automatically by the clinic.</p>
   </MobileManageSheet>;
@@ -170,6 +172,7 @@ function EmployeeDetails({ employee, home, highlighted, trainingAvailable, confi
         <button type="button" disabled={!employee.canIncreaseSalary} aria-label={`Increase ${employee.displayName}'s salary`}
           onClick={() => callbacks.onIncreaseEmployeeSalary(employee.id)}>+</button>
       </div></div>
+      <StaffPayDetails employee={employee} onIncreaseSalary={callbacks.onIncreaseEmployeeSalary} />
       {training ? <div className="mobile-manage-training"><strong>Training level {training.level}/5</strong>
         <p>{training.currentBenefitLabel}</p>
         {trainingAvailable && activeTraining ? <p role="status">{training.statusLabel}

@@ -1,7 +1,7 @@
 import {
-  deserializeGameState, gameReducer, getCurrentQuestion, getFacilityProgressionStatus,
-  getServiceIncomeTotalsCents, serializeGameState,
-  type DomainContext, type GameCommand, type GameState, type InspectionReportState,
+  deserializeGameState, gameReducer, getCurrentQuestion, getEmployeeEffectiveMorale, getEmployeePayQuote,
+  getFacilityProgressionStatus, getServiceIncomeTotalsCents, operatingDayMinutes, serializeGameState,
+  type DomainContext, type EmployeeState, type GameCommand, type GameState, type InspectionReportState,
 } from "@gamify-surgery/game-domain";
 import { createEarlyLevelFourEconomyState } from "../../tools/economy-audit/level-four-simulation";
 import { LEVEL_FIVE_ROOMS_QA_PLACEMENTS } from "./level-five-rooms";
@@ -136,48 +136,113 @@ export class LevelFiveIntegrationJourney {
   }
 }
 
+/** Keep the QA operator ahead of the inspection goal using the same quote and
+ * paid actions as an ordinary player. Review a roster in employee-ID order. */
+function reviewStaffPay(journey: LevelFiveIntegrationJourney, due: readonly EmployeeState[] = journey.state.employees): void {
+  for (const { id } of [...due].sort((a, b) => a.id.localeCompare(b.id))) {
+    const { state, context } = journey;
+    const employee = state.employees.find(e => e.id === id)!;
+    const quote = getEmployeePayQuote(state, employee, context);
+    const underpaid = quote.fairHourlyPay !== null && employee.salaryPerExpenseInterval < quote.fairHourlyPay;
+    const needsReview = Boolean(employee.resignationNotice)
+      || (state.facilityLevel === 5 && getEmployeeEffectiveMorale(state, employee) < 90);
+    let salary = underpaid ? quote.fairHourlyPay : null;
+    if (employee.resignationNotice || (!underpaid && needsReview)) {
+      // At fair pay, a genuine new grid step can clear review-age pressure.
+      salary = quote.catchUpHourlyPay ?? salary;
+    }
+    if (salary !== null) {
+      journey.apply({ type: "SET_EMPLOYEE_SALARY", employeeId: id, salaryPerExpenseInterval: salary });
+      continue;
+    }
+    if (!needsReview || state.environment.founderActivity?.kind === "praise_employee") continue;
+    // At the wage limit, try real comfort when the founder can reach the
+    // employee. The preview is discarded and only the accepted action is played.
+    const praise = { type: "PRAISE_EMPLOYEE", employeeId: id } as const;
+    const operationId = "m9.preview.praise." + id;
+    const preview = gameReducer(state, { ...praise, operationId }, context);
+    if (preview.operationReceipts[operationId]?.status === "applied") journey.apply(praise);
+  }
+}
+
 export function runLevelFiveIntegrationJourney(context: DomainContext, progress?: (message: string, state: GameState) => void): LevelFiveIntegrationJourney {
   const journey = new LevelFiveIntegrationJourney(context);
+  const retained = new Set(journey.state.employees.map(e => e.id));
+  const day = operatingDayMinutes(context);
+  const verifyRoster = () => {
+    if (journey.state.employees.length !== retained.size || journey.state.employees.some(e => !retained.has(e.id))) {
+      throw new Error(`M6 unexpected staff change at tick ${journey.state.facilityTick}`);
+    }
+  };
+  const verifyRescued = () => {
+    const employee = journey.state.employees.find(e => e.resignationNotice);
+    if (employee) throw new Error(`M6 unresolved staff notice for ${employee.id} at tick ${journey.state.facilityTick}`);
+  };
+  const advance = () => {
+    const before = journey.state;
+    if ((before.facilityTick + 1) % day === 0) verifyRescued();
+    journey.tick();
+    verifyRoster();
+    if (journey.state.facilityTick % day === 0) {
+      reviewStaffPay(journey);
+    } else {
+      const trainees = before.employees.filter(e => e.training);
+      const due = journey.state.employees.filter(e => e.resignationNotice
+        || trainees.some(trainee => trainee.id === e.id && trainee.trainingLevel < e.trainingLevel));
+      if (due.length) reviewStaffPay(journey, due);
+    }
+  };
+  const checkpoint = (name: string) => {
+    verifyRoster();
+    verifyRescued();
+    journey.checkpoint(name);
+  };
+  reviewStaffPay(journey);
   // Earn the old goals in real Level 4 play as well, rather than manufacturing
   // the old witnesses or seeding the 750/2,000 XP boundaries.
   for (let i = 0; i < 36_000 && !getFacilityProgressionStatus(journey.state, context).eligible; i++) {
-    journey.pump(); journey.tick();
+    journey.pump(); advance();
     if (journey.state.facilityTick % 600 === 0) progress?.(`L4 ${journey.state.facilityTick / 60}h, ${journey.state.clinicalXp} XP`, journey.state);
   }
   if (!getFacilityProgressionStatus(journey.state, context).eligible) throw new Error("M9 mature Level 4 goals did not become eligible");
-  journey.checkpoint("integration-l4");
+  checkpoint("integration-l4");
   journey.apply({ type: "LEVEL_UP" });
   if (journey.state.facilityLevel !== 5 || journey.state.clinicalXp !== 0) throw new Error("M9 Advance must reset once");
   journey.buildCluster();
-  journey.checkpoint("integration-build");
+  retained.add("employee.m9.reader");
+  retained.add("employee.m9.executive");
+  checkpoint("integration-build");
+  reviewStaffPay(journey);
   for (let i = 0; i < 36_000 && !journey.state.levelFive?.progress.inspectionUnlocked; i++) {
-    journey.pump(); journey.tick();
+    journey.pump(); advance();
     if (journey.state.facilityTick % 600 === 0) progress?.(`L5 ${journey.state.facilityTick / 60}h, ${journey.state.clinicalXp} XP`, journey.state);
   }
   if (!journey.state.levelFive?.progress.inspectionUnlocked) throw new Error("M9 real Level 5 goals did not unlock");
   for (let attempt = 0; attempt < 3; attempt++) {
     journey.accuracy = attempt === 0 ? 80 : attempt === 1 ? 100 : 0;
     journey.apply({ type: "BOOK_INSPECTION" });
-    if (attempt === 0) journey.checkpoint("integration-preparing");
+    if (attempt === 0) checkpoint("integration-preparing");
     for (let i = 0; i < 3061 && ["preparing", "running"].includes(journey.state.levelFive!.inspection.status); i++) {
       journey.pump();
       const beforeTickMinutes = journey.state.levelFive!.inspection.run?.accumulators.observedActiveMinutes;
-      if (beforeTickMinutes === 2999 && attempt < 2) journey.checkpoint(attempt === 0 ? "integration-final" : "integration-repeat-final");
-      journey.tick();
+      if (beforeTickMinutes === 2999 && attempt < 2) checkpoint(attempt === 0 ? "integration-final" : "integration-repeat-final");
+      advance();
       const minutes = journey.state.levelFive!.inspection.run?.accumulators.observedActiveMinutes;
-      if (attempt === 0 && minutes === 80) journey.checkpoint("integration-running");
+      if (attempt === 0 && minutes === 80) checkpoint("integration-running");
     }
     const report = journey.state.levelFive!.inspection.lastReport!;
     if (report.outcome !== "completed") throw new Error(`M9 inspection ${attempt + 1}: ${report.outcome}, ${report.qualifyingScoredPatientCount} patients`);
     journey.reports.push(structuredClone(report));
     progress?.(`Inspection ${attempt + 1}: ${report.rawTotalScore}, ${report.qualifyingScoredPatientCount}/20`, journey.state);
     if (attempt === 0) {
-      journey.checkpoint("integration-finish");
+      checkpoint("integration-finish");
       journey.apply({ type: "ACKNOWLEDGE_FINISH_PAGE" });
       // Keep playing actually runs normal paid operations for an operating day.
-      for (let i = 0; i < 600; i++) { journey.pump(); journey.tick(); }
+      for (let i = 0; i < 600; i++) { journey.pump(); advance(); }
     }
-    if (attempt === 1) journey.checkpoint("integration-repeat");
+    if (attempt === 1) checkpoint("integration-repeat");
   }
+  verifyRoster();
+  verifyRescued();
   return journey;
 }

@@ -1,10 +1,11 @@
 import { EMPLOYEE_TRAINING_SESSION_MINUTES } from "@gamify-surgery/balance-config";
 import {
   PROTOTYPE_DOMAIN_CONTEXT,
-  getEmployeeEffectiveMorale,
+  getEmployeePayQuote,
   getRoomDefinition,
   getRoomStaffCapacity,
   staffStillEligibleEntries,
+  type EmployeePayQuote,
   type EmployeeState,
   type GameState,
 } from "@gamify-surgery/game-domain";
@@ -15,6 +16,8 @@ import { createEmployeeTrainingView } from "./employeeTrainingViewModels";
 import { createExecutiveManagementView } from "./executiveViewModels";
 import { createRoleAverageAfterTrainingLabel, createRoleTrainingSummary, executiveHiringFundingLabel } from "./managementViewModels";
 import type { ClinicFeedFacility } from "./clinicFeedInputs";
+import { createStaffWelfareProjection, noStaffNotices, projectStaffNotice, staffOperatingDayMinutes,
+  type ActiveStaffNotice } from "./staffWelfareView";
 import { projectViewRows, sameViewValue } from "./viewSectionValues";
 
 const roleDefinitions = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.facility.staffRoleDefinitions;
@@ -33,6 +36,16 @@ export interface StaffPanelReuse {
   staffOptions?: StaffHireOptionView[];
   staffRoles?: StaffRoleGroupView[];
 }
+
+interface PayQuoteInputs {
+  shift: number;
+  hiredAt: number;
+  training: number;
+  high: number;
+  quote: EmployeePayQuote;
+}
+
+const quoteInputs = new WeakMap<StaffMemberView, PayQuoteInputs>();
 
 function capacitiesFor(layout: ClinicFeedFacility["rooms"], cache: StaffPanelReuse): Map<string, Capacity> {
   const old = cache.capacity;
@@ -67,8 +80,9 @@ function trainingInputs(employee: EmployeeState, cash: number, cost: number | nu
   if (session) return [employee.trainingLevel, session.stage, session.targetLevel, session.paidAmount, session.remainingMinutes,
     session.roomInstanceId, session.roomUpgradeWork?.durationMinutes ?? EMPLOYEE_TRAINING_SESSION_MINUTES];
   const funded = cost == null || cash >= cost;
-  const needsRoute = hasTrainingRoom && funded && employee.trainingLevel < 5;
-  return [employee.trainingLevel, null, funded, needsRoute ? employee.location.x : null, needsRoute ? employee.location.y : null];
+  const leaving = Boolean(employee.resignationNotice?.[1]);
+  const needsRoute = hasTrainingRoom && funded && !leaving && employee.trainingLevel < 5;
+  return [employee.trainingLevel, null, leaving, funded, needsRoute ? employee.location.x : null, needsRoute ? employee.location.y : null];
 }
 
 function employeeTraining(
@@ -112,7 +126,8 @@ export function projectStaffPanel(
   glp1Payment: number,
   cache?: StaffPanelReuse,
   facility?: ClinicFeedFacility,
-): { staffOptions: StaffHireOptionView[]; staffRoles: StaffRoleGroupView[] } {
+  hourlyOperatingCost?: number,
+): { staffOptions: StaffHireOptionView[]; staffRoles: StaffRoleGroupView[]; welfareNotices: readonly ActiveStaffNotice[] } {
   const roles = roleDefinitions.filter(role => role.unlockFacilityLevel <= state.facilityLevel);
   const roster = new Map<string, EmployeeState[]>();
   const usedStills = new Set<string | undefined>();
@@ -129,6 +144,9 @@ export function projectStaffPanel(
   }
   const imagingRooms = state.facilityLevel >= 4 ? "Ultrasound, X-ray, CT or MRI" : "Ultrasound, X-ray, or CT";
   const hasTrainingRoom = placedRoomDefinitionIds.has("room.training");
+  const payShift = Math.floor(state.facilityTick / staffOperatingDayMinutes);
+  const welfare = createStaffWelfareProjection(state, hourlyOperatingCost);
+  let welfareNotices: ActiveStaffNotice[] | undefined;
   // Both lists use these same counts, room requirements and purchase quotes.
   const hiring = roles.map(role => {
     const employees = roster.get(role.id) ?? [];
@@ -177,7 +195,18 @@ export function projectStaffPanel(
       const employee = employees[position]!;
       if (prior?.id !== employee.id) prior = undefined;
       const activityLabel = describeFacilityCharacter(state, { kind: "staff", id: employee.id })?.activity;
-      const moralePercent = getEmployeeEffectiveMorale(state, employee);
+      const moralePercent = welfare.currentMorale(employee);
+      const high = employee.payHighWater ?? employee.salaryPerExpenseInterval;
+      const priorInputs = prior && quoteInputs.get(prior);
+      const wage = priorInputs?.shift === payShift && priorInputs.hiredAt === employee.hiredAtFacilityTick &&
+        priorInputs.training === employee.trainingLevel && priorInputs.high === high
+        ? priorInputs : { shift: payShift, hiredAt: employee.hiredAtFacilityTick, training: employee.trainingLevel,
+          high, quote: getEmployeePayQuote(state, employee, PROTOTYPE_DOMAIN_CONTEXT) };
+      const { expectedHourlyPay } = wage.quote;
+      const pay = welfare.payReview(employee, wage.quote);
+      const activeNotice = employee.resignationNotice && projectStaffNotice(state, employee, expectedHourlyPay, moralePercent);
+      const welfareNotice = activeNotice ? { badge: activeNotice.badge, cause: activeNotice.cause } : undefined;
+      if (activeNotice) (welfareNotices ??= []).push(activeNotice);
       const training = employeeTraining(state, employee, hasTrainingRoom, prior, cache?.training?.byEmployee);
       const trainingTeamAverageAfterLabel = !hasTrainingRoom ? undefined
         : prior && old?.trainingSummary !== undefined && sameTeamLevels && prior.training?.nextLevel === training.nextLevel
@@ -186,17 +215,25 @@ export function projectStaffPanel(
       const executiveManagement = role.id === "staff.executive" ? createExecutiveManagementView(state, employee) : undefined;
       if (prior && prior.displayName === employee.displayName && prior.salaryPerHour === employee.salaryPerExpenseInterval &&
         prior.activityLabel === activityLabel && prior.moralePercent === moralePercent && prior.training === training &&
+        prior.expectedHourlyPay === expectedHourlyPay && prior.payAdvice === pay.payAdvice &&
+        sameViewValue(prior.welfareNotice, welfareNotice) && sameViewValue(prior.catchUpOffer, pay.catchUpOffer) &&
         prior.trainingTeamAverageAfterLabel === trainingTeamAverageAfterLabel && sameViewValue(prior.avatar, employee.appearance) &&
-        sameViewValue(prior.executiveManagement, executiveManagement)) return prior;
-      return {
+        sameViewValue(prior.executiveManagement, executiveManagement)) {
+        if (wage !== priorInputs) quoteInputs.set(prior, wage);
+        return prior;
+      }
+      const row: StaffMemberView = {
         ...(role.id === "staff.executive" ? { executiveManagement } : {}),
+        ...pay, expectedHourlyPay, ...(welfareNotice ? { welfareNotice } : {}),
         id: employee.id, displayName: employee.displayName, roleDisplayName: role.displayName, activityLabel,
         salaryLabel: `$${employee.salaryPerExpenseInterval.toLocaleString()}/hr`,
-        moraleLabel: `${moralePercent}%`, moralePercent, avatar: employee.appearance, training,
+        moraleLabel: `${Math.round(moralePercent)}%`, moralePercent, avatar: employee.appearance, training,
         salaryPerHour: employee.salaryPerExpenseInterval, trainingTeamAverageAfterLabel,
         canDecreaseSalary: employee.salaryPerExpenseInterval > role.minimumSalaryPerExpenseInterval,
         canIncreaseSalary: employee.salaryPerExpenseInterval < role.maximumSalaryPerExpenseInterval,
       };
+      if (cache) quoteInputs.set(row, wage);
+      return row;
     });
     const staffingGuidance = roleGuidance(state, role, capacity, imagingRooms, glp1Payment);
     const trainingSummary = sameTeamLevels && old?.trainingSummary && hasTrainingRoom
@@ -215,5 +252,5 @@ export function projectStaffPanel(
     cache.staffOptions = staffOptions;
     cache.staffRoles = staffRoles;
   }
-  return { staffOptions, staffRoles };
+  return { staffOptions, staffRoles, welfareNotices: welfareNotices ?? noStaffNotices };
 }

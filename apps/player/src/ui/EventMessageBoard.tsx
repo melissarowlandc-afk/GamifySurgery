@@ -122,6 +122,8 @@ export function EventMessageBoard({
 
     const historyCandidates = [...newestById.values()].sort(
       (left, right) => {
+        const activeDifference = Number(right.item.rowKind === "staff_notice") - Number(left.item.rowKind === "staff_notice");
+        if (activeDifference) return activeDifference;
         const timeDifference =
           (right.item.sortKey ?? right.inputIndex) -
           (left.item.sortKey ?? left.inputIndex);
@@ -140,7 +142,7 @@ export function EventMessageBoard({
       mode === "ticker"
         ? Math.max(30, maximumVisibleItems)
         : Math.max(1, maximumVisibleItems);
-    return candidates.slice(0, listLimit).map(({ item }) => item);
+    return candidates.filter(({ item }, index) => index < listLimit || item.rowKind === "staff_notice").map(({ item }) => item);
   }, [items, maximumVisibleItems, mode]);
 
   const captureScrollSnapshot = useCallback(() => {
@@ -332,7 +334,7 @@ export function EventMessageBoard({
         )}
       </div>
       <NeedsYouTray items={needsYou} onAction={onNeedAction} failures={failures} compact={compact} />
-      <div className="clinic-zone-label clinic-feed-label" hidden={compact}><span>Around the clinic</span><small>Newest first</small></div>
+      <div className="clinic-zone-label clinic-feed-label" hidden={compact}><span>Around the clinic</span><small>{listItems[0]?.rowKind === "staff_notice" ? "Staff notices first" : "Newest first"}</small></div>
       <div
         ref={scrollWholePanel ? undefined : setScrollContainer}
         className="message-board-feed"

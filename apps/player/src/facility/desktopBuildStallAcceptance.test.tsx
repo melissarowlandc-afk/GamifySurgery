@@ -11,9 +11,9 @@ import type { JournalRow } from "../session/localJournal";
 import { eastBathId, officeId, ownerScaleClinic, placedRoom, roomCenter, savedDoor, westBathId } from "./desktopLagAcceptanceFixtures";
 
 type Clinic = Awaited<ReturnType<typeof mountStallClinic>>;
-const openingSave = { bytes: 417054, sha: "366af55b617fd0a36ee5d182f3b6650a1ec9b5dceb054a062202540b1f854930" };
-const upgradedSave = { bytes: 418621, sha: "9bd2d8411e1f445a7fba76534e2293b773624ff6fdfdd0d886a336a5e7510626" };
-const rejectedSave = { bytes: 418847, sha: "8ee63299411d68458e81aed0dfa6c4cd14430ab83d9ce280adc73627d4083481" };
+const openingSave = { bytes: 417085, sha: "711f40e577c1fe79989b229e339df71a7af1ee654daae8ef5f50d0a7fa2b68b8" };
+const upgradedSave = { bytes: 418652, sha: "570526b2321848c15a761178c7e341f2d7f22f15832b3a4143bde234205c0869" };
+const rejectedSave = { bytes: 418878, sha: "b6aacedaac3245e82d49274048e1c03629d109fdce4c3f641489877c30875e12" };
 const cleanAccess = { valid: true, reason: null, issues: [], unreachableRoomIds: [] };
 
 function affordableClinic() {
@@ -223,8 +223,8 @@ it("updates ordered access warnings after a door edit and room move on a legacy 
     await app.click("Continue Renovating");
   }
 
-  const legacySave = { bytes: 417581, sha: "b4125e4910157c822446f3d027cb67eed33aa0efea36e4278d3623c151efa116" };
-  const removalSave = { bytes: 418485, sha: "d455a7c389e4f89eb12c53766f4f90c2074973cc3c4884a69d64d5806c0e631b" };
+  const legacySave = { bytes: 417612, sha: "14bd5f7754c2806e7680593a7ee50ea9c6d47dbcfdb1585117952afefe021efe" };
+  const removalSave = { bytes: 418516, sha: "8c5941f249c1c70958e03ac94d05d3bab5aba5523a5da82a1ac0809192cb91ec" };
   const legacyDoors = "5e9ff64a474b8bbdf4dd7f2b11de271fb529d2874a982fa0332e81a17d1c4360";
   const removalDoors = "c3f534a52be2e016244ee83ed318fba5d351fafea381a56e5f864a2b01258650";
   await app.click("Enter Build Mode");
@@ -269,7 +269,7 @@ it("updates ordered access warnings after a door edit and room move on a legacy 
   await app.action(() => f.click(point));
   await app.frame();
   expect(app.session.state.rooms.find(room => room.id === examRoom)).toMatchObject({ x: 29, y: 23 });
-  await checkLayout(moveIssues, [examRoom], { bytes: 419092, sha: "2f9738fe92e2f6976ea2689d784421ff328b4608e8d246ffec858eb4cb638ef8" },
+  await checkLayout(moveIssues, [examRoom], { bytes: 419123, sha: "b9386d3dda613bbec6b27be13a299734a04b2f516eaa0609e6b47b39cd55499f" },
     "0b114eaada42120fbaab6b6a76257826c44294be6a503578f2c348b83f49fcd7");
 
   await undo(app);

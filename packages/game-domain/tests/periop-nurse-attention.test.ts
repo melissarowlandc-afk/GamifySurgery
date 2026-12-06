@@ -13,6 +13,7 @@ import { advanceEmployeeMovement } from "../src/staff";
 import { advanceEmployeeTraining, requestEmployeeTraining } from "../src/employee-training";
 import { advanceLevelThreeSupport } from "../src/level-three-support";
 import { getPlacedRoomIdleSpots } from "../src/employee-idle-spots";
+import { legacySave, until } from "./staff-welfare.fixture";
 
 /** Synthetic gameplay fixture; no authored medical content or owner save. */
 function fixture(nurseCount = 1): GameState {
@@ -207,14 +208,15 @@ describe("Peri-op nurse attention queue", () => {
   });
 
   it("allows idle nurses to take an existing staff break, but excludes a nurse currently on break from the queue", () => {
-    const state = fixture();
+    let state = fixture();
     state.rooms.push({ id: "break.qa", roomDefinitionId: "room.staff_break", x: 28, y: 24, orientation: 0, doorSide: null, upgradeLevel: 1, cleanliness: 100 },
       ...[25, 26, 27, 28].map((y) => ({ id: `break.hall.${y}`, roomDefinitionId: "room.hallway", x: 32, y, orientation: 0 as const, doorSide: null, upgradeLevel: 1 as const, cleanliness: 100 })));
     state.doors.push({ id: "break.qa.east", roomId: "break.qa", side: "east", offset: 1, exterior: false },
       { id: "break.front.west", roomId: "room.instance.founder_desk", side: "west", offset: 0, exterior: false });
-    state.employees[0]!.morale = 50;
     expect(isRoomOperationalForFacilityWork(state, "break.qa", context)).toBe(true);
-    advanceLevelThreeSupport(state, context);
+    // Morale/pay design 188–190: the recovery draw for nurse.0 is due at minute 4.
+    state = until({ ...legacySave(state, { moods: { "nurse.0": 50 } }), campaignSeed: "t0b.periop-nurse.31" }, 5,
+      current => current.employees[0]?.facilityTask?.kind === "take_break", "scheduled peri-op break");
     expect(state.employees[0]!.facilityTask?.kind).toBe("take_break");
     const operation = patient(state, 0);
     advancePeriopNurseAttention(state, context);

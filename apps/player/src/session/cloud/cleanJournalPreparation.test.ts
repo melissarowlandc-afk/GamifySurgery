@@ -16,7 +16,12 @@ import { CloudSyncError, type CloudFrozenOperation } from "./transport";
 type Mounted = Awaited<ReturnType<PreparationHarness["open"]>>;
 // The compatible paused opening selects the uncompressed control for each base.
 // Only the fingerprints are retained. No portable assertion uses gzip bytes.
-const controls: Record<string, { committed: string; retryRequest: string }> = {
+const controls: Record<string, {
+  committed: string;
+  retryRequest: string;
+  sealedDrain?: string;
+  learning?: ReturnType<typeof learningHashes>;
+}> = {
   // Plain release 63 (93242f1e).
   d6472b192957601e10e21796c5da267af68eb9693fb2bcde574a0e10e727ef70: {
     committed: "64dcdbc8daefbbd1e08cabb8c34a01ed7ea1207777864f2229165899add606a1",
@@ -26,6 +31,17 @@ const controls: Record<string, { committed: string; retryRequest: string }> = {
   "24a3985e5e0758a0a218d0899c4d2f4fe4e221ee883e116ba359bdfbde7e1269": {
     committed: "b68cfda318afd4ae6c7868446fca25313691b8166476c770ebb1e62ceecae6f1",
     retryRequest: "4ee40ddfdf3edaa3d158215aef81d7fa6328c3edba713bebdc6a599ea6733cb4",
+  },
+  // Accepted M6 manual-pay integration-running checkpoint.
+  "49218c5153ea6f1bb8b609f2dc9b3b4d589373119cd055d382b73c5b50577fae": {
+    committed: "f424aa34d2f3b6e1eb03f47936b4f5ed9e2b903952d372b4adff6910fb9ea3c1",
+    retryRequest: "713ea7e6f3edd67b857cbe183b544e4b420ebd200507a136217ba97190f9a129",
+    sealedDrain: "f6680e680ea847efa8b879e9d607722c565db92a31da0519c9bd6cdd115474a1",
+    learning: {
+      cards: "0984bf49e69f107f6ed4c89c4388557f49582dbfa0dde08da81937b9286764c7",
+      reviews: "67ea79cda32b3158e176694a46dbe0ce11bae21127865acaa675f63f771402d5",
+      due: "985d7fe0298706aeb6a9f09c581fca00fd5579510313152810edbd8d4f04451e",
+    },
   },
 };
 const sealedDrainControl = "337ada37a1dfdea8a32e07e75f8adfbcd2320104a494fd19663b282e83af350f";
@@ -56,9 +72,10 @@ async function levelFive() {
     expect((await h.store.prepared(h.key)) === null, "Clean bind has no prepared candidate").toBe(true);
     expect(Object.values(state.learningHistories).reduce((n, history) => n + history.reviews.length, 0)).toBeGreaterThan(0);
     const openingHash = sha(text);
-    const control = controls[openingHash];
-    if (!control) throw new Error(`Unrecognized public paused opening SHA-256 ${openingHash}`);
-    return { h, copy, ...mounted, control };
+    const openingControl = controls[openingHash];
+    if (!openingControl) throw new Error(`Unrecognized public paused opening SHA-256 ${openingHash}`);
+    const { sealedDrain = sealedDrainControl, learning = learningControl, ...control } = openingControl;
+    return { h, copy, ...mounted, control, sealedDrain, learning };
   } catch (error) { h.close(); throw error; }
 }
 
@@ -165,7 +182,7 @@ it("drains the exact pending tick and pause prefix after a clean interval and ma
     expect(dirty.ticks).toBe(2);
     expect(dirty.commits).toBe(1);
     expect(h.attempts.length).toBe(1);
-    expect(sealedDrain, "Exact sealed rows and individual SHA-256s").toBe(sealedDrainControl);
+    expect(sealedDrain, "Exact sealed rows and individual SHA-256s").toBe(f.sealedDrain);
   } finally { h.close(); }
 });
 
@@ -229,7 +246,7 @@ it("does no additional full rebase when the adjacent backup acknowledges the com
     expect(learning).toEqual(learningHashes((JSON.parse(committedText) as { gameState: GameState }).gameState));
     expect(learning).toEqual(learningHashes(session.state));
     expect({ committed, retryRequest }).toEqual(f.control);
-    expect(learning).toEqual(learningControl);
+    expect(learning).toEqual(f.learning);
     const rebaseAt = h.tasks.slice(taskStart).filter(task => task.kind === "journalRebase").map(task => task.through);
     expect({ requests: ack.rebaseRequests, engineCompactions: ack.engineCompactions, seedEncodes: ack.seedEncodes,
       seedWrites: ack.seedWrites, rebaseAt }).toEqual({ requests: 0, engineCompactions: 0, seedEncodes: 0, seedWrites: 0, rebaseAt: [] });

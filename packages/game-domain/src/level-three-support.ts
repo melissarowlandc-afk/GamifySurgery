@@ -7,11 +7,15 @@ import { getRadiologistReadingStation } from "./reading-stations";
 import { getEmployeeRoleTrainingPercent, getEmployeeTrainingWorkMinutes } from "./employee-training-effects";
 import { findCareAwareFacilityPath } from "./care-room-access";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
-import { findLevelFiveSupportExitPath, findLevelFiveSupportPath, getEmployeeEffectiveMorale, getLevelFiveSupportRoomAt } from "./level-five-support";
+import { findLevelFiveSupportExitPath, findLevelFiveSupportPath, getEmployeeEffectiveMorale, getLevelFiveSupportRoomAt, getLevelFiveSupportTarget } from "./level-five-support";
+import { employeeCanStartOptionalWork, wakeEmployeeExit } from "./employee-exit";
+import { operatingDayMinutes } from "./alert-cadence";
+import { drawStaffBreakOpportunity, getStaffBreakBasisPoints, observeEmployeeWelfare } from "./staff-welfare";
+import { recordGuidanceBreakStamp } from "./guidance-tips";
 import { getRoomDefinition, isRoomOperationalForFacilityWork } from "./selectors";
-import { getRoomNavigableTiles, getRoomNavigationAnchor } from "./spatial";
+import { getRoomNavigableTiles, getRoomNavigationAnchor, rotateRoomLocalPoint } from "./spatial";
 import { bindRoomUpgradeSupportWork, createEmployeeRoomUpgradeSupportWork, createRoomUpgradeBreakBenefit, createRoomUpgradeSupportWork } from "./room-upgrade-support";
-import type { DomainContext, EmployeeState, GameState, GridPoint, LevelThreeBreakSeatId, PlacedRoom } from "./types";
+import type { DomainContext, EmployeeState, GameState, GridPoint, LevelThreeBreakSeatId, PlacedRoom, RetailOperationState, ServiceOperationState } from "./types";
 
 export const LEVEL_THREE_MAINTAINED_ROOM_IDS = [
   "room.ambulatory_or",
@@ -128,39 +132,58 @@ function targetForBreakSeat(state: GameState, room: PlacedRoom, seatId: LevelThr
   const definition = getRoomDefinition(room.roomDefinitionId, context);
   const seat = LEVEL_THREE_BREAK_SEATS.find((candidate) => candidate.id === seatId);
   if (!definition || !seat) return null;
-  const candidates = getRoomNavigableTiles(room, definition, state.doors);
-  const exact = { x: room.x + seat.contact.x, y: room.y + seat.contact.y };
-  return candidates.sort((left, right) =>
-    (Math.abs(left.x - exact.x) + Math.abs(left.y - exact.y)) -
-      (Math.abs(right.x - exact.x) + Math.abs(right.y - exact.y)) ||
+  const local = rotateRoomLocalPoint(seat.contact, definition, room.orientation);
+  return closestBreakContact(getRoomNavigableTiles(room, definition, state.doors), { x: room.x + local.x, y: room.y + local.y });
+}
+
+function breakDistance(left: GridPoint, right: GridPoint): number {
+  return Math.abs(left.x - right.x) + Math.abs(left.y - right.y);
+}
+
+function closestBreakContact(candidates: readonly GridPoint[], exact: GridPoint): GridPoint | null {
+  return candidates.slice().sort((left, right) =>
+    breakDistance(left, exact) - breakDistance(right, exact) ||
     left.y - right.y || left.x - right.x,
   )[0] ?? null;
 }
 
+function serviceNeedsEmployee(operation: ServiceOperationState, employee: EmployeeState): boolean {
+  if (operation.status === "completed" || operation.status === "cancelled") return false;
+  if (operation.reservedEmployeeIds.includes(employee.id) ||
+    operation.providerReservation?.kind === "employee" && operation.providerReservation.employeeId === employee.id) return true;
+  if (operation.status === "arriving" && employee.staffRoleDefinitionId === "staff.app" && employee.homeRoomInstanceId &&
+      operation.clinicVisit?.requestedRoomInstanceId === employee.homeRoomInstanceId) return true;
+  if (operation.status !== "waiting_for_resources" && operation.status !== "waiting_for_next_phase") return false;
+  const index = operation.phaseIndex + Number(operation.status === "waiting_for_next_phase");
+  const phase = operation.frozenOperationPhases?.[index] ?? getServiceIncomeLine(operation.incomeLineId)?.operation?.phases[index];
+  return Boolean(phase?.staffRoleDefinitionIds.includes(employee.staffRoleDefinitionId) ||
+    phase?.providerRoleDefinitionIds?.includes(employee.staffRoleDefinitionId));
+}
+
+function checkInNeedsStaff(encounter: GameState["encounters"][string] | undefined): boolean {
+  return Boolean(encounter && !encounter.resolutionReason &&
+    (encounter.checkInStatus !== "checked_in" || encounter.patientMovement?.kind === "returning_from_offsite_testing"));
+}
+
+function discussionNeedsStaff(discussion: NonNullable<GameState["employeeDiscussions"]>[string] | undefined): boolean {
+  return Boolean(discussion && discussion.lifecycle !== "resolved" && discussion.lifecycle !== "cancelled");
+}
+
+function retailNeedsEmployee(operation: RetailOperationState, employee: EmployeeState): boolean {
+  return operation.status === "queued" && operation.staffRoleDefinitionId === employee.staffRoleDefinitionId;
+}
+
+function clinicalNeedsEmployee(clinical: ClinicalResourceReservations, employee: EmployeeState): boolean {
+  return clinical.employeeIds.has(employee.id) || (clinical.staffRoleCounts.get(employee.staffRoleDefinitionId) ?? 0) > 0;
+}
+
 function employeeHasCareDemand(state: GameState, employee: EmployeeState, clinical: ClinicalResourceReservations): boolean {
-  if (clinical.employeeIds.has(employee.id) || (clinical.staffRoleCounts.get(employee.staffRoleDefinitionId) ?? 0) > 0) return true;
-  if (employee.staffRoleDefinitionId === "staff.periop_nurse" && getPeriopNurseAttentionQueue(state).length > 0) return true;
-  if (state.serviceOperations.some((operation) =>
-    operation.status !== "completed" && operation.status !== "cancelled" &&
-    (operation.reservedEmployeeIds.includes(employee.id) || operation.providerReservation?.kind === "employee" && operation.providerReservation.employeeId === employee.id),
-  )) return true;
-  for (const operation of state.serviceOperations) {
-    if (operation.status !== "waiting_for_resources" && operation.status !== "waiting_for_next_phase") continue;
-    const line = getServiceIncomeLine(operation.incomeLineId);
-    const demandIndex = operation.status === "waiting_for_next_phase" ? operation.phaseIndex + 1 : operation.phaseIndex;
-    const phase = operation.frozenOperationPhases?.[demandIndex] ?? line?.operation?.phases[demandIndex];
-    if (phase?.staffRoleDefinitionIds.includes(employee.staffRoleDefinitionId) ||
-        phase?.providerRoleDefinitionIds?.includes(employee.staffRoleDefinitionId)) return true;
-  }
-  if (Object.values(state.employeeDiscussions ?? {}).some((discussion) =>
-    discussion.employeeId === employee.id && discussion.lifecycle !== "resolved" && discussion.lifecycle !== "cancelled",
-  )) return true;
-  if (employee.staffRoleDefinitionId === "staff.receptionist" && Object.values(state.encounters).some((encounter) =>
-    !encounter.resolutionReason && (encounter.checkInStatus !== "checked_in" || encounter.patientMovement?.kind === "returning_from_offsite_testing"),
-  )) return true;
-  return state.retailOperations.some((operation) =>
-    operation.status === "queued" && operation.staffRoleDefinitionId === employee.staffRoleDefinitionId,
-  );
+  return clinicalNeedsEmployee(clinical, employee) ||
+    employee.staffRoleDefinitionId === "staff.periop_nurse" && getPeriopNurseAttentionQueue(state).length > 0 ||
+    state.serviceOperations.some(operation => serviceNeedsEmployee(operation, employee)) ||
+    Object.values(state.employeeDiscussions ?? {}).some(discussion => discussion.employeeId === employee.id && discussionNeedsStaff(discussion)) ||
+    employee.staffRoleDefinitionId === "staff.receptionist" && Object.values(state.encounters).some(checkInNeedsStaff) ||
+    state.retailOperations.some(operation => retailNeedsEmployee(operation, employee));
 }
 
 function idle(state: GameState, employee: EmployeeState): boolean {
@@ -215,7 +238,13 @@ function routeEmployeeHome(state: GameState, employee: EmployeeState, context: D
   employee.lastMovedAtFacilityTick = state.facilityTick;
 }
 
+function stampBreakAttempt(state: GameState, employee: EmployeeState): void {
+  employee.lastBreakAtFacilityTick = state.facilityTick;
+  recordGuidanceBreakStamp(state, employee.id);
+}
+
 function clearSupportTask(state: GameState, employee: EmployeeState, context: DomainContext): void {
+  if (employee.facilityTask?.kind === "take_break") stampBreakAttempt(state, employee);
   if (employee.facilityTask?.kind === "review_ambulatory_qi" && employee.facilityTask.targetId) {
     const review = state.levelThreeQiReviews.find((candidate) => candidate.id === employee.facilityTask!.targetId);
     if (review?.status === "in_progress") {
@@ -227,28 +256,16 @@ function clearSupportTask(state: GameState, employee: EmployeeState, context: Do
     }
   }
   employee.facilityTask = null;
+  wakeEmployeeExit(state, employee.id);
   routeEmployeeHome(state, employee, context);
 }
 
-function reconcileSupportAssignments(state: GameState, context: DomainContext): void {
-  const claimedBreakSeats = new Set<string>();
-  for (const employee of [...state.employees].sort((left, right) => left.id.localeCompare(right.id))) {
-    const task = employee.facilityTask;
-    if (task?.kind !== "take_break") continue;
-    const room = task.targetId ? state.rooms.find((candidate) => candidate.id === task.targetId) : null;
-    const gym = state.facilityLevel >= 5 && room?.roomDefinitionId === "room.staff_gym" &&
-      (task.seatId === "benchSeat" || task.seatId === "stretchSpot") && task.roomUpgradeBreakBenefit?.roomDefinitionId === "room.staff_gym" &&
-      state.doors.some(door => door.id === task.supportDoorId && door.roomId === room.id);
-    const claim = (room?.roomDefinitionId === "room.staff_break" || gym) && task.seatId
-      ? `${room.id}:${task.seatId}` : null;
-    if (!claim || !room || !isRoomOperationalForFacilityWork(state, room.id, context) || claimedBreakSeats.has(claim)) {
-      employee.facilityTask = null;
-      routeEmployeeHome(state, employee, context);
-      continue;
-    }
-    claimedBreakSeats.add(claim);
-  }
+export function releaseDepartingEmployeeSupportTask(state: GameState, employee: EmployeeState, context: DomainContext): void {
+  const kind = employee.facilityTask?.kind;
+  if (kind === "take_break" || kind === "repair_room" || kind === "review_ambulatory_qi") clearSupportTask(state, employee, context);
+}
 
+function reconcileQiAssignments(state: GameState, context: DomainContext): void {
   for (const review of state.levelThreeQiReviews) {
     if (review.status !== "in_progress") continue;
     const surgeon = review.surgeonEmployeeId
@@ -273,17 +290,35 @@ function reconcileSupportAssignments(state: GameState, context: DomainContext): 
   }
 }
 
-function progressTasks(state: GameState, context: DomainContext, clinical: ClinicalResourceReservations): void {
+function progressTasks(state: GameState, context: DomainContext, clinical: ClinicalResourceReservations, runtime: BreakRuntime): BreakProgress {
+  const founder = getFounderBreakSeatClaim(state);
+  const founderClaim = founder ? `${founder.roomId}:${founder.seatId}` : null;
+  let seats: Set<string> | undefined;
+  let ready: BreakRequest[] | undefined;
   for (const employee of state.employees) {
+    // Observe transitions in the existing support pass. Quiet candidates do
+    // not enter this pass until their offer is due and actually blocked.
+    if (runtime.workerWaits.size) {
+      const blocked = runtime.workerWaits.get(employee.id);
+      if (blocked && !blocked.stillBlocked(state, employee, clinical)) (ready ??= []).push(blocked.request);
+    }
     const task = employee.facilityTask;
     if (!task || !["take_break", "repair_room", "review_ambulatory_qi"].includes(task.kind)) continue;
+    let claim: string | undefined;
+    if (task.kind === "take_break") {
+      claim = activeBreakClaim(state, employee, task, context);
+      if (!claim || claim === founderClaim || seats?.has(claim)) {
+        clearSupportTask(state, employee, context);
+        continue;
+      }
+    }
     if (employeeHasCareDemand(state, employee, clinical) && task.kind !== "repair_room") {
       // No partial credit. Throttle interrupted attempts too, so short idle
       // gaps cannot repeatedly send the same worker away from incoming care.
-      if (task.kind === "take_break") employee.lastBreakAtFacilityTick = state.facilityTick;
       clearSupportTask(state, employee, context);
       continue;
     }
+    if (claim) (seats ??= new Set()).add(claim);
     if (employee.pathIndex < Math.max(0, employee.path.length - 1)) continue;
     const endpoint = employee.path.at(-1);
     if (!endpoint || !samePoint(employee.location, endpoint)) continue;
@@ -294,8 +329,11 @@ function progressTasks(state: GameState, context: DomainContext, clinical: Clini
     }
     if (task.workMinutesRemaining > 0) continue;
     if (task.kind === "take_break") {
+      seats!.delete(claim!);
+      const previous = getEmployeeEffectiveMorale(state, employee);
       employee.morale = Math.min(100, employee.morale + (task.roomUpgradeBreakBenefit?.moraleGain ?? LEGACY_STAFF_BREAK_MORALE_GAIN));
-      employee.lastBreakAtFacilityTick = state.facilityTick;
+      stampBreakAttempt(state, employee);
+      observeEmployeeWelfare(state, employee, context, previous);
     } else if (task.kind === "repair_room" && task.targetId) {
       const room = state.rooms.find((candidate) => candidate.id === task.targetId);
       if (room?.maintenance) {
@@ -309,8 +347,11 @@ function progressTasks(state: GameState, context: DomainContext, clinical: Clini
       }
     }
     employee.facilityTask = null;
+    wakeEmployeeExit(state, employee.id);
     routeEmployeeHome(state, employee, context);
   }
+  if (founderClaim) (seats ??= new Set()).add(founderClaim);
+  return { seats, ready };
 }
 
 function reconcileMaintenance(state: GameState): void {
@@ -378,7 +419,7 @@ function assignRepairs(state: GameState, context: DomainContext): void {
     if (activeRoomIds.has(room.id) || purchasingRoomIds.has(room.id)) continue;
     if (state.employees.some((employee) => employee.facilityTask?.kind === "repair_room" && employee.facilityTask.targetId === room.id)) continue;
     const repairer = state.employees.find((employee) => {
-      if (employee.staffRoleDefinitionId !== "staff.repair_person" || !idle(state, employee)) return false;
+      if (employee.staffRoleDefinitionId !== "staff.repair_person" || !idle(state, employee) || !employeeCanStartOptionalWork(employee)) return false;
       const home = employee.homeRoomInstanceId ? state.rooms.find((candidate) => candidate.id === employee.homeRoomInstanceId) : null;
       return home?.roomDefinitionId === "room.maintenance_workshop" && isRoomOperationalForFacilityWork(state, home.id, context);
     });
@@ -397,7 +438,8 @@ function assignQi(state: GameState, context: DomainContext, clinical: ClinicalRe
   if (state.levelThreeQiReviews.some((candidate) => candidate.status === "in_progress")) return;
   const review = state.levelThreeQiReviews.find((candidate) => candidate.status === "queued");
   if (!review) return;
-  const surgeon = state.employees.find((employee) => employee.staffRoleDefinitionId === "staff.surgeon" && idle(state, employee) && !employeeHasCareDemand(state, employee, clinical));
+  const surgeon = state.employees.find((employee) => employee.staffRoleDefinitionId === "staff.surgeon" && idle(state, employee) &&
+    employeeCanStartOptionalWork(employee) && !employeeHasCareDemand(state, employee, clinical));
   const office = surgeon?.homeRoomInstanceId ? state.rooms.find((candidate) => candidate.id === surgeon.homeRoomInstanceId) : null;
   const definition = office ? getRoomDefinition(office.roomDefinitionId, context) : null;
   if (!surgeon || office?.roomDefinitionId !== "room.surgeon_office" || !definition || !isRoomOperationalForFacilityWork(state, office.id, context)) return;
@@ -414,50 +456,323 @@ function assignQi(state: GameState, context: DomainContext, clinical: ClinicalRe
     ...(review.roomUpgradeWork ? { roomUpgradeWork: review.roomUpgradeWork } : {}) };
 }
 
-function assignBreaks(state: GameState, context: DomainContext, clinical: ClinicalResourceReservations): void {
-  const tuning = context.balanceRelease.environment.levelThreeSupport;
-  const occupied = new Set(state.employees.flatMap((employee) => employee.facilityTask?.kind === "take_break" && employee.facilityTask.targetId && employee.facilityTask.seatId
-    ? [`${employee.facilityTask.targetId}:${employee.facilityTask.seatId}`] : []));
-  const founderSeat = getFounderBreakSeatClaim(state);
-  if (founderSeat) occupied.add(`${founderSeat.roomId}:${founderSeat.seatId}`);
-  for (const employee of state.employees) {
-    const morale = getEmployeeEffectiveMorale(state, employee);
-    const cooldown = tuning.breakCooldownMinutes *
-      (morale >= tuning.breakHighMoraleThreshold ? tuning.breakHighMoraleCooldownMultiplier : 1);
-    if (!idle(state, employee) || employeeHasCareDemand(state, employee, clinical) ||
-        morale >= 100 ||
-        (employee.lastBreakAtFacilityTick != null && state.facilityTick - employee.lastBreakAtFacilityTick < cooldown)) continue;
-    const rooms = state.rooms.filter(candidate => (candidate.roomDefinitionId === "room.staff_break" ||
-      state.facilityLevel >= 5 && candidate.roomDefinitionId === "room.staff_gym") && isRoomOperationalForFacilityWork(state, candidate.id, context));
-    // One policy/cooldown; prefer the gym when it has a real free reachable contact.
-    if (state.facilityLevel >= 5) rooms.sort((a, b) => Number(b.roomDefinitionId === "room.staff_gym") - Number(a.roomDefinitionId === "room.staff_gym"));
-    for (const room of rooms) {
-      if (room.roomDefinitionId === "room.staff_gym") {
-        const contact = (["benchSeat", "stretchSpot"] as const).map(id => ({ id, route: occupied.has(`${room.id}:${id}`) ? null : findLevelFiveSupportPath(state, room, id, employee.location, context) })).find(candidate => candidate.route);
-        if (!contact?.route) continue;
-        employee.path = contact.route.path;
-        employee.pathIndex = 0;
-        employee.lastMovedAtFacilityTick = state.facilityTick;
-        employee.facilityTask = { kind: "take_break", targetId: room.id, seatId: contact.id, supportDoorId: contact.route.doorId,
-          startedAtFacilityTick: state.facilityTick, workMinutesRemaining: tuning.breakDurationMinutes,
-          roomUpgradeBreakBenefit: createRoomUpgradeBreakBenefit(room, tuning.breakMoraleGain) };
-        occupied.add(`${room.id}:${contact.id}`);
-        break;
-      }
-      const seat = LEVEL_THREE_BREAK_SEATS.find((candidate) => !occupied.has(`${room.id}:${candidate.id}`));
-      const target = seat ? targetForBreakSeat(state, room, seat.id, context) : null;
-      if (!seat || !target || !routeTask(state, employee, target, room.id, context)) continue;
-      employee.facilityTask = { kind: "take_break", targetId: room.id, seatId: seat.id, startedAtFacilityTick: state.facilityTick,
-        workMinutesRemaining: tuning.breakDurationMinutes, roomUpgradeBreakBenefit: createRoomUpgradeBreakBenefit(room, tuning.breakMoraleGain) };
-      occupied.add(`${room.id}:${seat.id}`);
-      break;
+type AssignedBreak = NonNullable<EmployeeState["facilityTask"]>;
+type BreakContact = { id: LevelThreeBreakSeatId | "benchSeat" | "stretchSpot"; point: GridPoint };
+type BreakRoom = { id: string; index: number; key: string; gym: boolean; contacts: readonly BreakContact[] };
+type BreakRequest = {
+  employeeId: string;
+  tick: number;
+  chance: number;
+};
+type BreakBlock = (state: GameState, employee: EmployeeState, clinical: ClinicalResourceReservations) => boolean;
+type BreakWait = { request: BreakRequest; stillBlocked: BreakBlock };
+type BreakProgress = { seats?: Set<string>; ready?: BreakRequest[] };
+type BreakRuntime = {
+  seed: string;
+  shift: number;
+  shiftMinutes: number;
+  roster: ReadonlySet<string>;
+  enrolled: boolean;
+  scheduled: readonly BreakRequest[];
+  head: number;
+  workerWaits: ReadonlyMap<string, BreakWait>;
+  seatWaits: ReadonlyMap<string, BreakRequest>;
+  policyWaits: ReadonlyMap<string, BreakRequest>;
+  policyReady?: ReadonlySet<string>;
+  occupied?: ReadonlySet<string>;
+  rooms: readonly BreakRoom[];
+  roomsSource: GameState["rooms"];
+  doorsSource: GameState["doors"];
+  roomCount: number;
+  doorCount: number;
+  layoutChanged: boolean;
+};
+const breakRuntimes = new WeakMap<GameState, BreakRuntime>();
+const noWorkerWaits: ReadonlyMap<string, BreakWait> = new Map();
+const noSeatWaits: ReadonlyMap<string, BreakRequest> = new Map();
+
+function breakLayoutChanged(state: GameState, runtime: BreakRuntime): boolean {
+  return runtime.layoutChanged || runtime.roomsSource !== state.rooms || runtime.doorsSource !== state.doors ||
+    runtime.roomCount !== state.rooms.length || runtime.doorCount !== state.doors.length;
+}
+
+/** Reuse derived requests across reducer snapshots. Collections stay shared
+ * until an offer, release, roster or geometry event changes them. */
+export function inheritStaffBreakRuntime(before: GameState | undefined, after: GameState): void {
+  if (!before) {
+    breakRuntimes.delete(after);
+    return;
+  }
+  const runtime = breakRuntimes.get(before);
+  if (!runtime || breakRuntimes.has(after)) return;
+  breakRuntimes.set(after, {
+    ...runtime, layoutChanged: breakLayoutChanged(before, runtime),
+    roomsSource: after.rooms, doorsSource: after.doors, roomCount: after.rooms.length, doorCount: after.doors.length,
+  });
+}
+
+export function invalidateStaffBreakLayout(state: GameState): void {
+  const runtime = breakRuntimes.get(state);
+  if (runtime && !runtime.layoutChanged) breakRuntimes.set(state, { ...runtime, layoutChanged: true });
+}
+
+export function wakeStaffBreakPolicy(state: GameState, employeeId: string): void {
+  const runtime = breakRuntimes.get(state);
+  if (!runtime?.policyWaits.has(employeeId) || runtime.policyReady?.has(employeeId)) return;
+  breakRuntimes.set(state, { ...runtime, policyReady: new Set([...(runtime.policyReady ?? []), employeeId]) });
+}
+
+function cacheBreakRooms(state: GameState, previous: readonly BreakRoom[], context: DomainContext): BreakRoom[] {
+  const rooms: BreakRoom[] = [];
+  let roomCount = 0, gymCount = 0;
+  for (const [index, room] of state.rooms.entries()) {
+    const gym = room.roomDefinitionId === "room.staff_gym";
+    if (gym ? state.facilityLevel < 5 || gymCount >= 1 : room.roomDefinitionId !== "room.staff_break" || roomCount >= 3) continue;
+    const definition = getRoomDefinition(room.roomDefinitionId, context);
+    if (!definition) continue;
+    if (gym) gymCount++;
+    else roomCount++;
+    const doors = state.doors.filter(door => door.roomId === room.id)
+      .map(door => `${door.id}/${door.side}/${door.offset}`).join(";");
+    const key = `${room.roomDefinitionId}/${room.x}/${room.y}/${room.orientation}/${doors}`;
+    const old = previous.find(entry => entry.id === room.id && entry.key === key);
+    if (old) {
+      rooms.push(old.index === index ? old : { ...old, index });
+      continue;
     }
+    const contacts: BreakContact[] = [];
+    if (gym) {
+      for (const id of ["benchSeat", "stretchSpot"] as const) {
+        const point = getLevelFiveSupportTarget(room, id);
+        if (point) contacts.push({ id, point });
+      }
+    } else {
+      const navigable = getRoomNavigableTiles(room, definition, state.doors);
+      for (const { id, contact } of LEVEL_THREE_BREAK_SEATS) {
+        const local = rotateRoomLocalPoint(contact, definition, room.orientation);
+        const point = closestBreakContact(navigable, { x: room.x + local.x, y: room.y + local.y });
+        if (point) contacts.push({ id, point });
+      }
+    }
+    rooms.push({ id: room.id, index, key, gym, contacts });
+  }
+  return rooms;
+}
+
+function compareBreakRequests(left: BreakRequest, right: BreakRequest): number {
+  return left.tick - right.tick || left.employeeId.localeCompare(right.employeeId);
+}
+
+function breakRuntime(state: GameState, context: DomainContext): BreakRuntime {
+  const previous = breakRuntimes.get(state);
+  const layoutChanged = !previous || breakLayoutChanged(state, previous);
+  const shiftMinutes = operatingDayMinutes(context);
+  const shift = Math.floor(state.facilityTick / shiftMinutes);
+  const rooms = layoutChanged ? cacheBreakRooms(state, previous?.rooms ?? [], context) : previous.rooms;
+  const sameShift = previous?.shift === shift && previous.shiftMinutes === shiftMinutes && previous.seed === state.campaignSeed;
+  if (sameShift && !layoutChanged && previous.roster.size === state.employees.length) return previous;
+
+  // Preserve draws already made this shift on hire, departure and room edits.
+  const keepOffers = sameShift && previous.enrolled;
+  const enrolled = keepOffers || rooms.length > 0;
+  const roster = new Set<string>();
+  const scheduled = keepOffers ? previous.scheduled.slice(previous.head) : [];
+  const cooldown = context.balanceRelease.environment.levelThreeSupport.breakCooldownMinutes;
+  const start = shift * shiftMinutes;
+  for (const employee of state.employees) {
+    roster.add(employee.id);
+    if (!enrolled || keepOffers && previous.roster.has(employee.id)) continue;
+    const last = employee.lastBreakAtFacilityTick ?? null;
+    if (employee.facilityTask?.kind === "take_break" || last !== null && last >= start) continue;
+    const offer = drawStaffBreakOpportunity(state.campaignSeed, employee.id, shift, shiftMinutes);
+    if (last !== null && offer.tick - last < cooldown) continue;
+    scheduled.push({ employeeId: employee.id, ...offer });
+  }
+  return {
+    seed: state.campaignSeed, shift, shiftMinutes, roster, enrolled, scheduled: scheduled.filter(request => roster.has(request.employeeId)).sort(compareBreakRequests),
+    head: 0, workerWaits: keepOffers ? new Map([...previous.workerWaits].filter(([id]) => roster.has(id))) : noWorkerWaits,
+    seatWaits: keepOffers ? new Map([...previous.seatWaits].filter(([id]) => roster.has(id))) : noSeatWaits,
+    policyWaits: keepOffers ? new Map([...previous.policyWaits].filter(([id]) => roster.has(id))) : noSeatWaits,
+    policyReady: keepOffers ? previous.policyReady : undefined,
+    occupied: previous?.occupied, rooms,
+    roomsSource: state.rooms, doorsSource: state.doors, roomCount: state.rooms.length, doorCount: state.doors.length, layoutChanged,
+  };
+}
+
+function activeBreakClaim(state: GameState, employee: EmployeeState, task: AssignedBreak, context: DomainContext): string | undefined {
+  if (!task.targetId || !task.seatId) return undefined;
+  const room = state.rooms.find(candidate => candidate.id === task.targetId);
+  if (!room || !isRoomOperationalForFacilityWork(state, room.id, context)) return undefined;
+  const endpoint = employee.path.at(-1);
+  if (!endpoint) return undefined;
+  if (room.roomDefinitionId === "room.staff_gym") {
+    const contact = getLevelFiveSupportTarget(room, task.seatId);
+    if (state.facilityLevel < 5 || task.roomUpgradeBreakBenefit?.roomDefinitionId !== room.roomDefinitionId || !contact || !samePoint(endpoint, contact) ||
+      !state.doors.some(door => door.id === task.supportDoorId && door.roomId === room.id)) return undefined;
+  } else if (room.roomDefinitionId !== "room.staff_break" || !LEVEL_THREE_BREAK_SEATS.some(seat => seat.id === task.seatId)) return undefined;
+  return `${room.id}:${task.seatId}`;
+}
+
+function unavailableForBreak(employee: EmployeeState): boolean {
+  return !!employee.facilityTask || isEmployeeAwayForTraining(employee) || !employeeCanStartOptionalWork(employee) ||
+    employee.pathIndex < Math.max(0, employee.path.length - 1);
+}
+
+function retailHasEmployee(operation: RetailOperationState, employee: EmployeeState): boolean {
+  return retailNeedsEmployee(operation, employee) ||
+    !["completed", "cancelled", "abandoned"].includes(operation.status) &&
+    (operation.servingEmployeeId === employee.id || operation.actorKind === "employee" && operation.actorId === employee.id);
+}
+
+/** Remember the actual current blocker. The existing work pass observes that
+ * fact releasing, then dispatch applies the ordinary care and route checks. */
+function currentBreakBlock(state: GameState, employee: EmployeeState, clinical: ClinicalResourceReservations): BreakBlock | undefined {
+  if (unavailableForBreak(employee)) return (_state, worker) => unavailableForBreak(worker);
+  if (clinicalNeedsEmployee(clinical, employee)) return (_state, worker, reservations) => clinicalNeedsEmployee(reservations, worker);
+
+  const serviceIndex = state.serviceOperations.findIndex(operation => serviceNeedsEmployee(operation, employee));
+  if (serviceIndex !== -1) {
+    const id = state.serviceOperations[serviceIndex]!.id;
+    return (next, worker) => {
+      const operation = next.serviceOperations[serviceIndex];
+      return operation?.id === id && serviceNeedsEmployee(operation, worker);
+    };
+  }
+
+  if (employee.staffRoleDefinitionId === "staff.periop_nurse") {
+    const attention = getPeriopNurseAttentionQueue(state)[0];
+    if (attention) {
+      const index = state.serviceOperations.indexOf(attention.operation), id = attention.operation.id;
+      const phase = attention.task.phaseIndex;
+      return next => {
+        const operation = next.serviceOperations[index];
+        return operation?.id === id && operation.status === "in_service" && operation.phaseIndex === phase &&
+          Boolean(operation.periopNurseAttention?.tasks.some(task => task.phaseIndex === phase &&
+            task.employeeId === null && task.completedAtFacilityTick === null));
+      };
+    }
+  }
+
+  const discussion = Object.entries(state.employeeDiscussions ?? {}).find(([, row]) =>
+    row.employeeId === employee.id && discussionNeedsStaff(row));
+  if (discussion) {
+    const [id] = discussion;
+    return next => discussionNeedsStaff(next.employeeDiscussions?.[id]);
+  }
+
+  if (employee.staffRoleDefinitionId === "staff.receptionist") {
+    const encounter = Object.values(state.encounters).find(checkInNeedsStaff);
+    if (encounter) {
+      const { id } = encounter;
+      return next => checkInNeedsStaff(next.encounters[id]);
+    }
+  }
+
+  const retailIndex = state.retailOperations.findIndex(operation => retailHasEmployee(operation, employee));
+  if (retailIndex !== -1) {
+    const id = state.retailOperations[retailIndex]!.id;
+    return (next, worker) => {
+      const operation = next.retailOperations[retailIndex];
+      return operation?.id === id && retailHasEmployee(operation, worker);
+    };
+  }
+
+  const outside = state.facilityLevel >= 5 && state.outsideRadiologyReads?.find(read => read.employeeId === employee.id);
+  if (outside) {
+    const { sequence } = outside;
+    return next => next.outsideRadiologyReads?.some(read => read.sequence === sequence) ?? false;
   }
 }
 
-export function interruptGymBreaksForRoomSale(state: GameState, roomId: string, context: DomainContext): void {
+function offerBreak(state: GameState, employee: EmployeeState, runtime: BreakRuntime, seats: Set<string> | undefined, context: DomainContext): string | undefined {
+  // Join at most the bounded rooms' real contacts to ordinary routes. Room
+  // and contact distance only order candidates, never authorize a path.
+  const options = runtime.rooms.flatMap(slot => {
+    const room = state.rooms[slot.index];
+    return room?.id === slot.id && isRoomOperationalForFacilityWork(state, room.id, context)
+      ? slot.contacts.filter(contact => !seats?.has(`${room.id}:${contact.id}`)).map(contact => ({ room, gym: slot.gym, contact }))
+      : [];
+  }).sort((left, right) => breakDistance(left.contact.point, employee.location) - breakDistance(right.contact.point, employee.location) ||
+    left.room.id.localeCompare(right.room.id));
+  for (const { room, gym, contact } of options) {
+    const tuning = context.balanceRelease.environment.levelThreeSupport;
+    let door: string | undefined;
+    if (gym) {
+      const route = findLevelFiveSupportPath(state, room, contact.id, employee.location, context);
+      if (!route) continue;
+      employee.path = route.path;
+      employee.pathIndex = 0;
+      employee.lastMovedAtFacilityTick = state.facilityTick;
+      door = route.doorId;
+    } else if (!routeTask(state, employee, contact.point, room.id, context)) continue;
+    employee.facilityTask = {
+      kind: "take_break", targetId: room.id, seatId: contact.id, startedAtFacilityTick: state.facilityTick,
+      workMinutesRemaining: tuning.breakDurationMinutes,
+      roomUpgradeBreakBenefit: createRoomUpgradeBreakBenefit(room, tuning.breakMoraleGain),
+      ...(door ? { supportDoorId: door } : {}),
+    };
+    return `${room.id}:${contact.id}`;
+  }
+}
+
+function dispatchBreaks(state: GameState, context: DomainContext, clinical: ClinicalResourceReservations, runtime: BreakRuntime, progress: BreakProgress): void {
+  let { head } = runtime;
+  let seats = progress.seats;
+  const ready = progress.ready ?? [];
+  const seatReleased = runtime.occupied && [...runtime.occupied].some(claim => !seats?.has(claim));
+  if (runtime.layoutChanged || seatReleased) ready.push(...runtime.seatWaits.values());
+  if (runtime.layoutChanged) {
+    ready.push(...runtime.policyWaits.values());
+    for (const entry of runtime.workerWaits.values()) ready.push(entry.request);
+  } else if (runtime.policyReady) {
+    for (const id of runtime.policyReady) {
+      const request = runtime.policyWaits.get(id);
+      if (request) ready.push(request);
+    }
+  }
+  while (head < runtime.scheduled.length && runtime.scheduled[head]!.tick <= state.facilityTick) ready.push(runtime.scheduled[head++]!);
+  if (!ready.length) {
+    if (runtime.layoutChanged || runtime.occupied !== seats || !breakRuntimes.has(state)) {
+      breakRuntimes.set(state, { ...runtime, occupied: seats, layoutChanged: false });
+    }
+    return;
+  }
+  const workerWaits = new Map(runtime.workerWaits), seatWaits = new Map(runtime.seatWaits), policyWaits = new Map(runtime.policyWaits);
+  const tuning = context.balanceRelease.environment.levelThreeSupport;
+  const shiftStart = runtime.shift * runtime.shiftMinutes;
+  for (const request of [...new Set(ready)].sort(compareBreakRequests)) {
+    const { employeeId } = request;
+    workerWaits.delete(employeeId);
+    seatWaits.delete(employeeId);
+    policyWaits.delete(employeeId);
+    const employee = state.employees.find(row => row.id === employeeId);
+    if (!employee || employee.facilityTask?.kind === "take_break") continue;
+    const previousBreak = employee.lastBreakAtFacilityTick ?? null;
+    if (previousBreak !== null && previousBreak >= shiftStart) continue;
+    const morale = getEmployeeEffectiveMorale(state, employee);
+    const cooldown = tuning.breakCooldownMinutes * (morale >= tuning.breakHighMoraleThreshold ? tuning.breakHighMoraleCooldownMultiplier : 1);
+    // An opportunity is tied to the original offset, even if bad access,
+    // occupied seats or a native reopen delays the first eligible start.
+    if (request.chance >= getStaffBreakBasisPoints(morale, shiftStart - (previousBreak ?? employee.hiredAtFacilityTick), context) ||
+        previousBreak !== null && request.tick - previousBreak < cooldown) {
+      policyWaits.set(employeeId, request);
+      continue;
+    }
+    const blocker = currentBreakBlock(state, employee, clinical);
+    if (blocker) {
+      workerWaits.set(employeeId, { request, stillBlocked: blocker });
+      continue;
+    }
+    const claimed = offerBreak(state, employee, runtime, seats, context);
+    if (claimed) (seats ??= new Set()).add(claimed);
+    else seatWaits.set(employeeId, request);
+  }
+  breakRuntimes.set(state, { ...runtime, head, workerWaits, seatWaits, policyWaits, policyReady: undefined, occupied: seats, layoutChanged: false });
+}
+
+export function interruptBreaksForRoomSale(state: GameState, roomId: string, context: DomainContext): void {
   for (const employee of state.employees) {
-    if (employee.facilityTask?.kind === "take_break" && employee.facilityTask.targetId === roomId && employee.facilityTask.roomUpgradeBreakBenefit?.roomDefinitionId === "room.staff_gym") clearSupportTask(state, employee, context);
+    if (employee.facilityTask?.kind === "take_break" && employee.facilityTask.targetId === roomId) clearSupportTask(state, employee, context);
   }
 }
 
@@ -481,12 +796,13 @@ export function advanceLevelThreeSupport(state: GameState, context: DomainContex
     return match ? Math.max(highest, Number.parseInt(match[1]!, 10) + 1) : highest;
   }, 0);
   state.levelThreeMaintenanceAppliedUseKeys ??= state.rooms.flatMap((room) => room.maintenance?.appliedUseKeys ?? []);
-  reconcileSupportAssignments(state, context);
+  reconcileQiAssignments(state, context);
   const clinical = getClinicalResourceReservations(state, context);
-  progressTasks(state, context, clinical);
+  const runtime = breakRuntime(state, context);
+  const progress = progressTasks(state, context, clinical, runtime);
   reconcileMaintenance(state);
   enqueueQi(state, context);
   assignRepairs(state, context);
   assignQi(state, context, clinical);
-  assignBreaks(state, context, clinical);
+  dispatchBreaks(state, context, clinical, runtime, progress);
 }

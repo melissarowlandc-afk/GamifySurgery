@@ -328,9 +328,18 @@ describe("approved room upgrade ladders in player views", () => {
       const expected = { perUpgradeLabel, currentLabel: level === 1 ? (roomDefinitionId === "room.staff_break" ? "+5 morale per completed break; +1 daily morale (best operational staff room)" : "Baseline") : totals[level - 2] };
       expect(selected.benefit).toMatchObject(expected);
       expect(owned.benefit).toEqual(selected.benefit);
-      expect(owned.benefitSummary).toBe(roomDefinitionId === "room.staff_break"
-        ? `${expected.currentLabel} · Staff below 90 morale take 15-minute breaks for +5 morale. At 90-99 morale the cooldown doubles to 960 minutes; at 100 staff skip breaks. Care interrupts breaks; the usual 480-minute cooldown also covers interruptions. All staff gain +1 morale per operating day, plus +1 per upgrade, from the best operational Break Room or gym.`
-        : perUpgradeLabel);
+      if (roomDefinitionId === "room.staff_break") {
+        // Morale/pay design 184, 188–190 changes eligibility and keeps duration, rewards and cooldown.
+        expect(owned.benefitSummary?.startsWith(expected.currentLabel + " · ")).toBe(true);
+        expect(owned.benefitSummary).toMatch(/\b(?:below|under)\s+80\b/i);
+        expect(owned.benefitSummary).toMatch(/\b(?:once|one (?:break|attempt)|1 (?:break|attempt))\b[^.]*\b(?:shift|operating day)\b/i);
+        expect(owned.benefitSummary).not.toMatch(/\bat 100(?:%|\s+morale)?\s+(?:staff\s+)?(?:skip|never take|cannot take)\s+breaks/i);
+        expect(owned.benefitSummary).toContain("15-minute breaks for +5 morale.");
+        expect(owned.benefitSummary).toContain("960 minutes");
+        expect(owned.benefitSummary?.endsWith("Care interrupts breaks; the usual 480-minute cooldown also covers interruptions. All staff gain +1 morale per operating day, plus +1 per upgrade, from the best operational Break Room or gym.")).toBe(true);
+      } else {
+        expect(owned.benefitSummary).toBe(perUpgradeLabel);
+      }
       expect(selected.maxUpgradeLevel).toBe(5);
       expect(view.facility.rooms.find((candidate) => candidate.instanceId === room.id)?.upgradeMaxLevel).toBe(5);
       if (level < 5) {

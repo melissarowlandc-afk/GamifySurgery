@@ -1,4 +1,5 @@
 import { observeInspectionReceipt } from "./facility-inspection";
+import { employeeCanAcceptWork, employeeCanStartOptionalWork, employeeHasPendingExit, wakeEmployeeExitsForWork } from "./employee-exit";
 import { SERVICE_INCOME_CATALOG, getServiceIncomeLine, isGiftIncomeLineId, LEVEL_FIVE_GIFT_RETAIL, type RetailOutletContract, type ServiceIncomeLine } from "@gamify-surgery/balance-config";
 import { giftAisleIsBusy, giftCheckoutContact, giftContactFree, giftContactPath, giftNativeExitPath, releaseGiftCheckout, scheduleGiftRetailDemand } from "./gift-retail";
 import { getEmployeeRoleTrainingPercent, getEmployeeTrainingMoney } from "./employee-training-effects";
@@ -133,6 +134,7 @@ function outletForLine(state: GameState, line: ServiceIncomeLine, context: Domai
     for (const { room, target } of rooms) {
       const servingEmployee = contract.staffRoleDefinitionId ? state.employees
         .filter((employee) => employee.staffRoleDefinitionId === contract.staffRoleDefinitionId && employee.homeRoomInstanceId === room.id && !employee.facilityTask &&
+          employeeCanAcceptWork(state, employee, context) &&
           !clinical.employeeIds.has(employee.id) && !serviceEmployees.has(employee.id) &&
           !state.retailOperations.some((operation) => ["walking_to_outlet", "queued", "purchasing"].includes(operation.status) && operation.servingEmployeeId === employee.id) && isEmployeeOperational(state, employee.id, context))
         .sort((left, right) => left.id.localeCompare(right.id))[0] : null;
@@ -214,7 +216,8 @@ function actorCanStart(state: GameState, kind: RetailActorKind, id: string, line
   if ((kind === "encounter" || kind === "service_visitor") &&
     hasActivePatientAmenityTrip(state, kind, id)) return false;
   const clinical = getClinicalResourceReservations(state, context);
-  if (kind === "employee") return Boolean(state.employees.some((employee) => employee.id === id && !employee.facilityTask && isEmployeeOperational(state, id, context) && !clinical.employeeIds.has(id) && !getActiveServiceOperationEmployeeIds(state).has(id) &&
+  if (kind === "employee") return Boolean(state.employees.some((employee) => employee.id === id && !employee.facilityTask && employeeCanStartOptionalWork(employee) &&
+    isEmployeeOperational(state, id, context) && !clinical.employeeIds.has(id) && !getActiveServiceOperationEmployeeIds(state).has(id) &&
     !state.retailOperations.some((operation) => ["walking_to_outlet", "queued", "purchasing"].includes(operation.status) && operation.servingEmployeeId === id) &&
     !state.environment.glp1AutomationSlots.some((slot) => slot.employeeId === id)));
   // A seat the player chose holds until they move the founder or open a chart (owner rule, 2026-10-07).
@@ -388,6 +391,7 @@ export function authorizeRetailOrder(state: GameState, orderId: string, lineId: 
 }
 
 function cancelTrip(state: GameState, operation: RetailOperationState, reason: string, context?: DomainContext): void {
+  wakeEmployeeExitsForWork(state, operation.id);
   operation.cancellationReason = reason;
   if (operation.giftCheckout) {
     releaseGiftCheckout(operation);
@@ -458,7 +462,10 @@ function recordTripStart(state: GameState, operation: RetailOperationState): voi
 
 function fulfill(state: GameState, operation: RetailOperationState, line: ServiceIncomeLine, context: DomainContext): boolean {
   if (operation.giftCheckout && state.serviceIncomeReceipts.some(receipt => receipt.transactionKey === `income.retail.${operation.id}.${operation.incomeLineId}`)) return true;
-  if (state.cashCents < (operation.executiveStock?.costCents ?? operation.quoteStockCost * 100)) return false;
+  const stockCents = operation.executiveStock?.costCents ?? operation.quoteStockCost * 100;
+  // An accepted staffed checkout can settle its frozen proceeds and cost together.
+  if (state.cashCents < stockCents && !(operation.servingEmployeeId !== null && employeeHasPendingExit(state, operation.servingEmployeeId) &&
+      operation.actorKind !== "founder" && operation.quoteGross * 100 >= stockCents)) return false;
   const transactionKey = `income.retail.${operation.id}.${operation.incomeLineId}`;
   if (state.serviceIncomeReceipts.some((receipt) => receipt.transactionKey === transactionKey)) return true;
   const founderConsumption = operation.actorKind === "founder";
@@ -478,6 +485,7 @@ function fulfill(state: GameState, operation: RetailOperationState, line: Servic
 }
 
 function beginReturn(state: GameState, operation: RetailOperationState, context: DomainContext): void {
+  wakeEmployeeExitsForWork(state, operation.id);
   const priorPath = operation.path, priorIndex = operation.pathIndex;
   if (operation.giftCheckout) {
     operation.giftCheckout.contactId = null;

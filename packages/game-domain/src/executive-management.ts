@@ -2,7 +2,9 @@ import { EXECUTIVE_TUNING, getExecutiveTrainingEffects, getExecutiveOfficeDurati
 import { createLevelFiveState } from "./level-five-state";
 import { getFacilityClock, isRoomOperationalForFacilityWork } from "./selectors";
 import { isEmployeeAwayForTraining } from "./employee-training";
-import { findLevelFiveSupportPath, getLevelFiveSupportTarget } from "./level-five-support";
+import { employeeCanStartOptionalWork, wakeEmployeeExit } from "./employee-exit";
+import { findLevelFiveSupportPath, getEmployeeEffectiveMorale, getLevelFiveSupportTarget } from "./level-five-support";
+import { observeEmployeeWelfare } from "./staff-welfare";
 import type { DailyManagementRoundState, DailyManagementTerms, ExecutiveComfortQuote, ExecutiveStockQuote } from "./level-five-types";
 import type { DomainContext, EmployeeState, EncounterState, GameState, GridPoint, ServiceOperationState } from "./types";
 
@@ -47,6 +49,7 @@ function releaseRound(state: GameState, round: DailyManagementRoundState): void 
     employee.lastMovedAtFacilityTick = state.facilityTick;
   }
   round.reservedContactId = null;
+  wakeEmployeeExit(state, round.employeeId);
 }
 
 /** Command reconciliation never works, awards, renews or invents a daily round. */
@@ -96,7 +99,11 @@ export function advanceExecutiveManagement(state: GameState, context: DomainCont
       round.remainingWorkMinutes = Math.max(0, round.remainingWorkMinutes - elapsed);
       employee.facilityTask!.workMinutesRemaining = round.remainingWorkMinutes;
       if (round.remainingWorkMinutes > 0) return;
-      for (const colleague of state.employees) colleague.morale = Math.max(0, Math.min(100, colleague.morale + round.effects.staffMoralePoints));
+      for (const colleague of state.employees) {
+        const previous = getEmployeeEffectiveMorale(state, colleague);
+        colleague.morale = Math.max(0, Math.min(100, colleague.morale + round.effects.staffMoralePoints));
+        observeEmployeeWelfare(state, colleague, context, previous);
+      }
       round.status = "completed"; round.completedAtFacilityTick = round.effectsAppliedAtFacilityTick = state.facilityTick;
       management!.lastCompletedDayNumber = day;
       management!.activeTerms = { version: "daily-management-terms.v1", roundId: round.id, dayNumber: day,
@@ -107,6 +114,7 @@ export function advanceExecutiveManagement(state: GameState, context: DomainCont
     }
   } else if (round?.dayNumber === day || management?.lastCompletedDayNumber === day) return;
   const employee = state.employees.find(employee => employee.staffRoleDefinitionId === "staff.executive" &&
+    (round && !terminal(round) ? round.employeeId === employee.id : employeeCanStartOptionalWork(employee)) &&
     employee.homeRoomInstanceId && installed(state, employee.id, employee.homeRoomInstanceId, context));
   if (!employee || employee.facilityTask || employee.training || isEmployeeAwayForTraining(employee) ||
     employee.pathIndex < Math.max(0, employee.path.length - 1) || state.retailOperations.some(trip =>

@@ -16,6 +16,7 @@ import {
   type EmployeeState,
   type GameState,
 } from "../src";
+import { breakOpportunity, legacySave, shortBreakSeed, until } from "./staff-welfare.fixture";
 
 function supportState(roomDefinitionId: string, roomId = `room.test.${roomDefinitionId}`): GameState {
   const state = createInitialGameState(undefined, {
@@ -87,8 +88,17 @@ function advanceSupport(state: GameState, minutes: number): void {
 describe("Level 3 support operations", () => {
   it("routes seven truly idle employees into unique approved seats and applies one cooled-down morale gain", () => {
     let state = supportState("room.staff_break", "room.test.break");
-    for (let index = 0; index < 7; index += 1) addEmployee(state, `employee.break.${index}`, "staff.evs_worker", "room.test.break");
-    advanceSupport(state, 1);
+    // Morale/pay design 188–191: cluster seven genuine recovery opportunities
+    // inside one seated work window to preserve the simultaneous-seat witness.
+    const before = 12;
+    for (let index = 0; index < 2_000 && state.employees.length < LEVEL_THREE_BREAK_SEATS.length; index++) {
+      const id = `employee.break.${index}`;
+      const offset = breakOpportunity(state.campaignSeed, id, 0, 10_000);
+      if (offset !== undefined && offset >= 2 && offset <= before) addEmployee(state, id, "staff.evs_worker", "room.test.break");
+    }
+    expect(state.employees).toHaveLength(7);
+    state = until(legacySave(state), before + 1,
+      current => getLevelThreeSupportStatus(current).occupiedBreakSeats.length === 7, "simultaneous scheduled Break Room claims");
     expect(getLevelThreeSupportStatus(state).occupiedBreakSeats.map((seat) => seat.seatId).sort()).toEqual(
       LEVEL_THREE_BREAK_SEATS.map((seat) => seat.id).sort(),
     );
@@ -101,9 +111,13 @@ describe("Level 3 support operations", () => {
   });
 
   it("preempts a support task as soon as queued care needs that role", () => {
-    const state = supportState("room.staff_break", "room.test.break");
-    const nurse = addEmployee(state, "employee.or-nurse", "staff.or_nurse", "room.test.break");
-    advanceSupport(state, 1);
+    const clinic = supportState("room.staff_break", "room.test.break");
+    const { id } = addEmployee(clinic, "employee.or-nurse", "staff.or_nurse", "room.test.break");
+    // Morale/pay design 188–190: queue care only after a real scheduled attempt.
+    const { seed, offset } = shortBreakSeed(id, 0, 10_000, 12);
+    const state = until({ ...legacySave(clinic), campaignSeed: seed }, offset + 1,
+      current => current.employees[0]?.facilityTask?.kind === "take_break", "scheduled nurse break");
+    const nurse = state.employees[0]!;
     expect(nurse.facilityTask?.kind).toBe("take_break");
     state.serviceOperations.push({
       id: "service.waiting-or", incomeLineId: "income.ambulatory_operation", catalogVersion: 1, actorKind: "visitor", actorId: "visitor.waiting", displayName: "Waiting", appearance: null,

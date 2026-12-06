@@ -9,6 +9,14 @@ export const STAFF_BREAK_POLICY = {
   dailyMoraleGainPerUpgrade: 1,
 } as const;
 
+export const STAFF_BREAK_OPPORTUNITY = {
+  recoveryMorale: 80,
+  healthyBasisPoints: 2_500,
+  lowerMoraleBonusBasisPoints: 2_500,
+  fatigueAfterMinutes: 600,
+  fatigueBonusBasisPoints: 1_500,
+} as const;
+
 /** Accepted saved work keeps its original duration/reward across the rebalance. */
 export const LEGACY_STAFF_BREAK_DURATION_MINUTES = 30;
 export const LEGACY_STAFF_BREAK_MORALE_GAIN = 5;

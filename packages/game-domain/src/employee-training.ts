@@ -1,4 +1,5 @@
 import { settledStateQuery } from "./settledStateQueries";
+import { employeeCanStartOptionalWork, wakeEmployeeExit } from "./employee-exit";
 import {
   EMPLOYEE_TRAINING_CAPACITY,
   EMPLOYEE_TRAINING_PLACES,
@@ -160,6 +161,7 @@ function computeEmployeeTrainingQuote(state: GameState, employeeId: string, cont
         (!session.roomInstanceId || !isRoomOperationalForFacilityWork(state, session.roomInstanceId, context))
       ? "Training Room unavailable; paid training is paused." : "This employee already has a paid training request."
     : currentLevel === 5 ? "Maximum training level reached."
+    : !employeeCanStartOptionalWork(employee) ? "This employee is completing existing work before departing."
     : cost !== null && state.cash < cost ? "There is not enough cash for this training."
     : trainingAccessBlockedReason(state, employee, context);
   return {
@@ -202,6 +204,7 @@ export function cancelEmployeeTrainingForDismissal(state: GameState, employeeId:
   if (!employee?.training) return;
   if (employee.training.startedAtFacilityTick === null) changeCash(state, employee.training.paidAmount);
   employee.training = null;
+  wakeEmployeeExit(state, employee.id);
 }
 
 function hasCurrentDuty(state: GameState, employee: EmployeeState, atTick = state.facilityTick, released = new Set<string>()): boolean {
@@ -403,6 +406,7 @@ export function advanceEmployeeTraining(state: GameState, context: DomainContext
       const target = homeTarget(state, employee, context);
       if (target && advanceTravel(state, employee, target, context)) {
         employee.training = null;
+        wakeEmployeeExit(state, employee.id);
         employee.nextIdleActionAtFacilityTick = state.facilityTick + context.balanceRelease.environment.idleActionMinimumMinutes;
       } else if (!target) setPath(state, employee, []);
       continue;

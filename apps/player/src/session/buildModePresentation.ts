@@ -30,6 +30,14 @@ export const ROOM_BUILD_CATEGORIES: ReadonlyArray<{
   { id: "services", label: "Services" },
 ];
 
+function staffRoomPurpose(breakReward: number): string {
+  const balance = PROTOTYPE_BALANCE_RELEASE;
+  const policy = balance.environment.levelThreeSupport;
+  const recovery = balance.staffWelfare.breaks.recoveryMorale;
+  const longerCooldown = policy.breakCooldownMinutes * policy.breakHighMoraleCooldownMultiplier;
+  return `Staff below ${recovery} morale are due a recovery break. Staff can try once per shift, including at full morale. Staff take seated, ${policy.breakDurationMinutes}-minute breaks for +${breakReward} morale. Only completed breaks earn the reward, which increases with room upgrades. At ${policy.breakHighMoraleThreshold} or above the cooldown lasts ${longerCooldown} minutes. Care interrupts breaks; the usual ${policy.breakCooldownMinutes}-minute cooldown also covers interruptions. All staff gain +${policy.staffRoomMoraleBonusPerDay} morale per operating day, plus +${policy.staffRoomMoraleBonusPerUpgrade} per upgrade, from the best operational Break Room or gym.`;
+}
+
 // Catalog order is the order rooms appear inside their group in both tabs.
 const ROOM_BUILD_TYPES: ReadonlyArray<
   readonly [roomDefinitionId: string, category: RoomBuildCategoryId, purpose: string]
@@ -56,11 +64,11 @@ const ROOM_BUILD_TYPES: ReadonlyArray<
   ["room.training", "support", "Lets you train employees."],
   ["room.coffee_kiosk", "support", "Daily coffee lifts staff morale."],
   ["room.maintenance_workshop", "support", "Home base for repairs."],
-  ["room.staff_break", "support", `Staff below ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakHighMoraleThreshold} morale take ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakDurationMinutes}-minute breaks for +${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakMoraleGain} morale. At 90-99 morale the cooldown doubles to ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakCooldownMinutes * PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakHighMoraleCooldownMultiplier} minutes; at 100 staff skip breaks. Care interrupts breaks; the usual ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakCooldownMinutes}-minute cooldown also covers interruptions. All staff gain +${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.staffRoomMoraleBonusPerDay} morale per operating day, plus +${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.staffRoomMoraleBonusPerUpgrade} per upgrade, from the best operational Break Room or gym.`],
+  ["room.staff_break", "support", staffRoomPurpose(PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakMoraleGain)],
   ["room.surgeon_office", "support", "Quality reviews happen here."],
   ["room.founder_office", "support", `Ownership gives every employee +${LEVEL_FIVE_SUPPORT_TUNING.founderOwnershipMorale} morale, plus +2 per upgrade. Five appearance tiers.`],
   ["room.executive_office", "support", "One Executive home/desk. Daily seated management takes 30/28.5/27/25.5/24 raw minutes, quoted 30/29/27/26/24 at office tiers 1–5. Training strengthens morale, comfort, preparation and suppliers; office upgrades shorten only the round."],
-  ["room.staff_gym", "support", `Staff below ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakHighMoraleThreshold} morale take ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakDurationMinutes}-minute gym breaks for +${LEVEL_FIVE_SUPPORT_TUNING.gymMorale} morale, plus +2 per upgrade. At 90-99 morale the cooldown doubles to ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakCooldownMinutes * PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakHighMoraleCooldownMultiplier} minutes; at 100 staff skip breaks. Care interrupts breaks; shares the usual ${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.breakCooldownMinutes}-minute break cooldown, including interruptions. All staff gain +${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.staffRoomMoraleBonusPerDay} daily morale, plus +${PROTOTYPE_BALANCE_RELEASE.environment.levelThreeSupport.staffRoomMoraleBonusPerUpgrade} per upgrade, from the best operational Break Room or gym.`],
+  ["room.staff_gym", "support", staffRoomPurpose(LEVEL_FIVE_SUPPORT_TUNING.gymMorale)],
   ["room.indoor_garden", "patient", `Adult visitors earn +${LEVEL_FIVE_SUPPORT_TUNING.gardenSatisfaction} satisfaction after a ${LEVEL_FIVE_SUPPORT_TUNING.gardenRestMinutes}-minute rest, plus +2 per upgrade, once per visit. Care takes priority; pediatric families keep their paired flow.`],
   ["room.glp1_telehealth_suite", "services", "Remote GLP-1 weight-management visits."],
   ["room.pharmacy", "services", "Pharmacy sales to patients."],

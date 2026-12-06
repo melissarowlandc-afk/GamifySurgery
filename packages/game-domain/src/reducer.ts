@@ -21,7 +21,7 @@ import { getAverageEffectiveStaffMorale, getEmployeeEffectiveMorale } from "./le
 import { getDisplayedClinicSatisfaction } from "./selectors";
 import { createLevelFiveState } from "./level-five-state";
 import { interruptGardenRestsForRoomSale } from "./patient-amenities";
-import { getBestOperationalStaffRoomMoraleBonus, interruptGymBreaksForRoomSale } from "./level-three-support";
+import { getBestOperationalStaffRoomMoraleBonus, inheritStaffBreakRuntime, interruptBreaksForRoomSale, invalidateStaffBreakLayout } from "./level-three-support";
 import {
   FIRST_TUTORIAL_CASE_ID,
   SECOND_TUTORIAL_CASE_ID,
@@ -171,7 +171,7 @@ import {
 import { synchronizeFacilityOperationalAlertOccurrences } from "./facility-alert-conditions";
 import { operatingDayMinutes } from "./alert-cadence";
 import { advanceGuidanceTips, createGuidanceTipsState } from "./guidance-tips";
-import { advanceLevelThreeSupport } from "./level-three-support";
+import { advanceLevelThreeSupport, releaseDepartingEmployeeSupportTask } from "./level-three-support";
 import { advanceExecutiveManagement, reconcileExecutiveManagement, freezeExecutiveComfort, applyExecutiveComfort } from "./executive-management";
 import { getSupplierUpkeepSavingsPerFacilityHour } from "./selectors";
 import { advanceEmployeeTraining, cancelEmployeeTrainingForDismissal, isEmployeeAwayForTraining, requestEmployeeTraining } from "./employee-training";
@@ -179,12 +179,15 @@ import {
   employeeDepartureRiskCadenceGroup,
   employeeDepartureRiskWarningIsDue,
   patientDepartureRiskIsActive,
+  upcomingOperatingPostingIsUnderfunded,
 } from "./departure-risk-alerts";
 import {
   advanceEmployeeMovement,
   getEmployeeArrival,
-  getEffectiveEmployeeMorale,
 } from "./staff";
+import { applyEmployeePayChange, observeEmployeeWelfare, rollPaidEmployeeResignation, settleStaffPay } from "./staff-welfare";
+import { clearPendingEmployeeExit, employeeCanAcceptWork, employeeCanStartOptionalWork, hasPendingEmployeeExits, inheritEmployeeExitIndex,
+  requestEmployeeExit, settleEmployeeExits, wakeEmployeeExit, wakeEmployeeExitsForCoverage, wakeEmployeeExitsForWork } from "./employee-exit";
 import {
   getRoomSalePreview,
   getRoomStaffCapacity,
@@ -358,32 +361,30 @@ function samePoint(left: GridPoint, right: GridPoint): boolean {
   return left.x === right.x && left.y === right.y;
 }
 
-function isFrontDeskStaffed(state: GameState, context: DomainContext): boolean {
+function getPublicDeskStaffAnchor(state: GameState, context: DomainContext): GridPoint | null {
   const entrance = getPublicEntrance(state, context);
-  if (!entrance) {
-    return false;
-  }
-  const definition = getRoomDefinition(entrance.room.roomDefinitionId, context);
-  if (!definition) {
-    return false;
-  }
-  const staffAnchor = getRoomNavigationAnchor(
-    entrance.room,
-    definition,
-    "staff",
-  );
-  const founderIsAvailable =
-    state.environment.founderActivity === null &&
-    samePoint(state.environment.founderLocation, staffAnchor);
-  const receptionistIsAvailable = state.employees.some(
+  const definition = entrance && getRoomDefinition(entrance.room.roomDefinitionId, context);
+  return entrance && definition ? getRoomNavigationAnchor(entrance.room, definition, "staff") : null;
+}
+
+function founderAvailableAtPublicDesk(state: GameState, anchor: GridPoint): boolean {
+  return state.environment.founderActivity === null && samePoint(state.environment.founderLocation, anchor);
+}
+
+function employeeReadyAtPublicDesk(employee: EmployeeState, anchor: GridPoint): boolean {
+  return employee.facilityTask === null && employee.pathIndex >= employee.path.length - 1 && samePoint(employee.location, anchor);
+}
+
+function isFrontDeskStaffed(state: GameState, context: DomainContext, acceptedAtTick?: number): boolean {
+  const staffAnchor = getPublicDeskStaffAnchor(state, context);
+  if (!staffAnchor) return false;
+  return founderAvailableAtPublicDesk(state, staffAnchor) || state.employees.some(
     (employee) =>
       employee.staffRoleDefinitionId === "staff.receptionist" &&
+      (acceptedAtTick === undefined || employeeCanAcceptWork(state, employee, context, acceptedAtTick)) &&
       isEmployeeAssignedToOperationalRoom(state, employee.id, context) &&
-      employee.facilityTask === null &&
-      employee.pathIndex >= employee.path.length - 1 &&
-      samePoint(employee.location, staffAnchor),
+      employeeReadyAtPublicDesk(employee, staffAnchor),
   );
-  return founderIsAvailable || receptionistIsAvailable;
 }
 
 function hasOperationalReceptionist(
@@ -1639,6 +1640,7 @@ function completeStaffedCheckIn(
     return;
   }
   encounter.checkInStatus = "checked_in";
+  wakeEmployeeExitsForWork(state, encounter.id);
   encounter.checkInWaitingSinceTick = null;
   // Check-in makes the chart available immediately, but ordinary walking to a
   // waiting place is not idle waiting and must not consume patience.
@@ -1662,13 +1664,15 @@ function maybeCompleteAwaitingCheckIns(
   state: GameState,
   context: DomainContext,
 ): void {
+  const hasPendingExit = hasPendingEmployeeExits(state);
   if (!isFrontDeskStaffed(state, context)) {
     return;
   }
   for (const encounter of Object.values(state.encounters)) {
     if (
       encounter.checkInStatus === "awaiting_staff" &&
-      encounter.patientMovement === null
+      encounter.patientMovement === null &&
+      (!hasPendingExit || isFrontDeskStaffed(state, context, encounter.waiting.arrivedAtTick))
     ) {
       completeStaffedCheckIn(state, encounter, context);
     }
@@ -2883,6 +2887,7 @@ function employeeIsEligibleForDiscussion(
       employee.staffRoleDefinitionId,
     ) ||
     employee.facilityTask ||
+    !employeeCanStartOptionalWork(employee) ||
     isEmployeeAwayForTraining(employee) ||
     !isEmployeeAssignedToOperationalRoom(state, employee.id, context)
   ) {
@@ -3108,7 +3113,7 @@ function tryStartEmployeeDiscussionAttendance(
   if (state.environment.founderActivity?.kind === "attend_employee_discussion" &&
       state.environment.founderActivity.targetId === discussion.id) return true;
   const employee = state.employees.find((candidate) => candidate.id === discussion.employeeId);
-  if (!employee || employee.facilityTask || isEmployeeAwayForTraining(employee) ||
+  if (!employee || employee.facilityTask || !employeeCanStartOptionalWork(employee) || isEmployeeAwayForTraining(employee) ||
       !isEmployeeAssignedToOperationalRoom(state, employee.id, context) ||
       state.retailOperations.some((operation) =>
         operation.actorKind === "employee" && operation.actorId === employee.id &&
@@ -6100,7 +6105,7 @@ function maybeAdmitAutomaticPatient(
         ),
       ),
   );
-  const capabilities = getCurrentCapabilities(state, context);
+  const capabilities = admissionCapabilities(state, context);
   const eligibleCases = context.clinicalRelease.cases
     .filter(
       (clinicalCase) =>
@@ -6240,30 +6245,12 @@ function applyOperatingExpenses(
       context.balanceRelease.insolvency.moraleDecayPerPosting;
     const quittingThreshold =
       context.balanceRelease.insolvency.employeeQuittingThreshold;
-    const quittingEmployees = state.employees.filter((employee) => {
+    for (const employee of state.employees) {
+      const priorMorale = getEmployeeEffectiveMorale(state, employee);
       employee.morale = clamp(employee.morale - moraleDecay, 0, 100);
-      return getEmployeeEffectiveMorale(state, employee) <= quittingThreshold;
-    });
-    if (quittingEmployees.length > 0) {
-      const quittingIds = new Set(
-        quittingEmployees.map((employee) => employee.id),
-      );
-      for (const employee of quittingEmployees) cancelEmployeeTrainingForDismissal(state, employee.id);
-      state.employees = state.employees.filter(
-        (employee) => !quittingIds.has(employee.id),
-      );
-      for (const employee of quittingEmployees) {
-        appendEvent(state, {
-          id: `event.staff-quit.${employee.id}.${state.facilityTick}`,
-          type: "staff_quit",
-          facilityTick: state.facilityTick,
-          encounterId: null,
-          message: `${employee.displayName} quit after another unpaid expense cycle.`,
-          priority: "action_required",
-          definitionId: "alert.staff.quit-insolvency",
-          target: { kind: "campaign", id: state.campaignId },
-        });
-      }
+      if (getEmployeeEffectiveMorale(state, employee) <= quittingThreshold) {
+        requestEmployeeExit(state, employee, 2, state.facilityTick);
+      } else observeEmployeeWelfare(state, employee, context, priorMorale);
     }
   }
   appendEvent(state, {
@@ -6281,6 +6268,58 @@ function applyOperatingExpenses(
       kind: "campaign",
       id: state.campaignId,
     },
+  });
+}
+
+function rescueFundedEmployees(state: GameState, context: DomainContext): void {
+  if (!hasPendingEmployeeExits(state) || upcomingOperatingPostingIsUnderfunded(state, context)) return;
+  for (const employee of state.employees) {
+    if (employee.resignationNotice?.[1] !== 2 ||
+        getEmployeeEffectiveMorale(state, employee) <= context.balanceRelease.insolvency.employeeQuittingThreshold) continue;
+    delete employee.resignationNotice;
+    clearPendingEmployeeExit(state, employee.id);
+    observeEmployeeWelfare(state, employee, context);
+    wakeEmployeeExitsForCoverage(state, employee.staffRoleDefinitionId);
+  }
+}
+
+function finishStaffExits(state: GameState, context: DomainContext): void {
+  settleEmployeeExits(state, context, (employee) => {
+    // The Founder can take an approaching patient while an arriving hire
+    // still has no desk duty. A stationed receptionist finishes accepted intake.
+    const anchor = getPublicDeskStaffAnchor(state, context);
+    return !anchor || !founderAvailableAtPublicDesk(state, anchor) || employeeReadyAtPublicDesk(employee, anchor);
+  }, (employee, cause) => {
+    settleStaffPay(state, context);
+    releaseDepartingEmployeeSupportTask(state, employee, context);
+    cancelRetailTripsForActor(state, "employee", employee.id, "Employment ended before the optional trip finished.");
+    for (const key of ["founderActivity", "suspendedFounderActivity"] as const) {
+      const activity = state.environment[key];
+      if (activity?.kind === "praise_employee" && activity.targetId === employee.id ||
+          activity?.kind === "attend_employee_discussion" && state.employeeDiscussions?.[activity.targetId ?? ""]?.employeeId === employee.id) {
+        state.environment[key] = null;
+      }
+    }
+    const discussion = state.environment.pendingFounderConsult;
+    if (discussion?.kind === "employee_discussion" && state.employeeDiscussions?.[discussion.targetId]?.employeeId === employee.id) {
+      state.environment.pendingFounderConsult = null;
+    }
+    state.employees.splice(state.employees.indexOf(employee), 1);
+    reconcileEmployeeDiscussions(state);
+    reconcileExecutiveManagement(state, context);
+    const management = state.levelFive?.management;
+    if (management?.round?.employeeId === employee.id && management.round.completedAtFacilityTick === null) management.round = null;
+    appendEvent(state, {
+      id: `event.staff-quit.${employee.id}.${state.facilityTick}`,
+      type: "staff_quit",
+      facilityTick: state.facilityTick,
+      encounterId: null,
+      message: cause === 2 ? `${employee.displayName} quit after another unpaid expense cycle.` :
+        `${employee.displayName} resigned after a period of low morale.`,
+      priority: "action_required",
+      ...(cause === 2 ? { definitionId: "alert.staff.quit-insolvency" } : {}),
+      target: { kind: "campaign", id: state.campaignId },
+    });
   });
 }
 
@@ -6576,6 +6615,7 @@ function maybeAssignReceptionistWaterRefill(
       (employee) =>
         employee.staffRoleDefinitionId === "staff.receptionist" &&
         !employee.facilityTask &&
+        employeeCanStartOptionalWork(employee) &&
         !state.retailOperations.some(trip => trip.actorKind === "employee" && trip.actorId === employee.id &&
           !["completed", "cancelled", "abandoned"].includes(trip.status)) &&
         !isEmployeeAwayForTraining(employee) &&
@@ -6798,6 +6838,7 @@ function maybeAssignEvsTasks(state: GameState, context: DomainContext): void {
     .filter(
       (employee) =>
         employee.staffRoleDefinitionId === "staff.evs_worker" &&
+        employeeCanStartOptionalWork(employee) &&
         isEmployeeAssignedToOperationalRoom(state, employee.id, context) &&
         !employee.facilityTask &&
         !isEmployeeAwayForTraining(employee) &&
@@ -6900,8 +6941,11 @@ function maybeAssignEvsTasks(state: GameState, context: DomainContext): void {
 
 function advanceGlp1Automation(state: GameState, context: DomainContext): void {
   const environment = state.environment;
-  const assignments = getOperationalGlp1AutomationAssignments(state, context);
   const priorSlots = environment.glp1AutomationSlots ?? [];
+  const installed = getOperationalGlp1AutomationAssignments(state, context);
+  const assignments = hasPendingEmployeeExits(state) ? installed.filter(assignment =>
+    priorSlots.some(slot => slot.employeeId === assignment.employeeId && slot.suiteRoomInstanceId === assignment.suiteRoomInstanceId) ||
+    employeeCanStartOptionalWork(state.employees.find(employee => employee.id === assignment.employeeId)!)) : installed;
   const suspendedEmployeeIds = new Set(
     state.employees
       .filter(
@@ -6915,6 +6959,7 @@ function advanceGlp1Automation(state: GameState, context: DomainContext): void {
     suspendedEmployeeIds.has(slot.employeeId),
   );
   if (assignments.length === 0 && suspendedSlots.length === 0) {
+    for (const slot of priorSlots) wakeEmployeeExit(state, slot.employeeId);
     environment.glp1AutomationSlots = [];
     environment.glp1AutomationNextPayoutTicks = [];
     environment.glp1AutomationNextPayoutTick = null;
@@ -6952,7 +6997,7 @@ function advanceGlp1Automation(state: GameState, context: DomainContext): void {
       (slot) => `${slot.suiteRoomInstanceId}:${slot.employeeId}`,
     ),
   );
-  const slots = [
+  let slots = [
     ...activeSlots,
     ...suspendedSlots.filter(
       (slot) =>
@@ -6983,9 +7028,18 @@ function advanceGlp1Automation(state: GameState, context: DomainContext): void {
         environment.glp1AutomationConsultationsCompleted += 1;
         adjustCash(state, payment);
       }
+      const employee = state.employees.find(employee => employee.id === slot.employeeId);
+      if (employee && !employeeCanStartOptionalWork(employee)) {
+        slots = slots.filter(candidate => candidate !== slot);
+        wakeEmployeeExit(state, slot.employeeId);
+        continue;
+      }
       slot.nextPayoutTick += config.glp1AutomationIntervalMinutes;
       Object.assign(slot, quoteNextInterval(slot.suiteRoomInstanceId));
     }
+  }
+  if (priorSlots.length > slots.length) {
+    for (const prior of priorSlots) if (!slots.some(slot => slot.employeeId === prior.employeeId)) wakeEmployeeExit(state, prior.employeeId);
   }
   environment.glp1AutomationSlots = slots;
   environment.glp1AutomationNextPayoutTicks = slots
@@ -7007,11 +7061,13 @@ function maybeApplyCoffeeMorale(state: GameState, context: DomainContext): void 
   }
   const roomUpgradeMorale = getBestOperationalCoffeeUpgradeMorale(state, context);
   for (const employee of state.employees) {
+    const priorMorale = getEmployeeEffectiveMorale(state, employee);
     employee.morale = clamp(
       employee.morale + context.balanceRelease.environment.coffeeMoraleBonusPerDay + roomUpgradeMorale,
       0,
       100,
     );
+    observeEmployeeWelfare(state, employee, context, priorMorale);
   }
   state.environment.coffeeMoraleAppliedDayNumber = dayNumber;
 }
@@ -7107,11 +7163,13 @@ function completeFounderActivity(
       (candidate) => candidate.id === activity.targetId,
     );
     if (employee) {
+      const priorMorale = getEmployeeEffectiveMorale(state, employee);
       employee.morale = clamp(
         employee.morale + config.praiseMoraleBonus,
         0,
         100,
       );
+      observeEmployeeWelfare(state, employee, context, priorMorale);
       employee.lastPraisedAtFacilityTick = state.facilityTick;
       appendEvent(state, {
         id: `event.employee-praised.${employee.id}.${state.facilityTick}`,
@@ -8332,6 +8390,7 @@ function deliverReadyPendingResults(next: GameState, context: DomainContext, dia
         continue;
       }
       encounter.pendingResult.deliveredAtTick = next.facilityTick;
+      wakeEmployeeExitsForWork(next, encounter.id);
       if (encounter.stagedResultOrder && (encounter.stagedResultOrder.status === "remainder_pending" ||
         encounter.pendingResult.diagnosticTiming && encounter.stagedResultOrder.diagnosticTiming?.orderId === encounter.pendingResult.diagnosticTiming.orderId)) {
         encounter.stagedResultOrder.status = "completed";
@@ -8404,6 +8463,8 @@ function reduceAdvanceTick(
   context: DomainContext,
 ): GameState {
   const next = cloneTickState(state);
+  inheritStaffBreakRuntime(state, next);
+  inheritEmployeeExitIndex(state, next);
   if (next.paused) {
     return recordReceipt(
       next,
@@ -8412,6 +8473,8 @@ function reduceAdvanceTick(
       "Facility time remains paused; no tick advanced.",
     );
   }
+  const adoptingWelfare = next.staffWelfareStartedAtTick === undefined;
+  next.staffWelfareStartedAtTick ??= next.facilityTick;
   synchronizeRoomUpkeepOutages(next, context);
   // Accrue the minute at its starting rate. The first 60 outage minutes are
   // fully charged; relief begins with minute 61, never retrospectively.
@@ -8719,7 +8782,9 @@ function reduceAdvanceTick(
     (context.balanceRelease.clock.dayEndHour -
       context.balanceRelease.clock.dayStartHour) *
     60;
-  if (next.facilityTick % operatingTicksPerDay === 0) {
+  const welfareShiftBoundary = next.facilityTick % operatingTicksPerDay === 0;
+  if (welfareShiftBoundary) {
+    settleStaffPay(next, context, state.facilityTick);
     const dayNumber = Math.floor(next.facilityTick / operatingTicksPerDay) + 1;
     next.emergencyGlp1.dayNumber = dayNumber;
     next.emergencyGlp1.usesToday = 0;
@@ -8920,7 +8985,7 @@ function reduceAdvanceTick(
   releaseLegacyPeriopCoverage(next);
   advanceExecutiveManagement(next, context);
   advanceLevelThreeSupport(next, context);
-    advanceEmployeeMovement(next, context);
+  const trainingDue = advanceEmployeeMovement(next, context);
     advanceDepartingEmployees(next, context);
   advanceFounderActivity(next, context);
   maybeReturnFounderForTutorialCheckIn(next, context);
@@ -9026,9 +9091,39 @@ function reduceAdvanceTick(
   prioritizeReceptionistPatients(next, context);
   advanceEmployeeFacilityTasks(next, context, "refill_only");
   advanceEmployeeTraining(next, context);
+  let trainingChangedPay = false;
+  if (trainingDue) {
+    let oldLevels: Map<string, EmployeeState["trainingLevel"]> | undefined;
+    // The roster keeps its order between the movement and training passes.
+    // Attribute elapsed minutes to the old tiers only on real completion.
+    for (const { employeeIndex, trainingLevel } of trainingDue) {
+      const employee = next.employees[employeeIndex]!;
+      if (employee.trainingLevel !== trainingLevel) (oldLevels ??= new Map()).set(employee.id, trainingLevel);
+    }
+    if (oldLevels) {
+      settleStaffPay(next, context, next.facilityTick, oldLevels);
+      trainingChangedPay = true;
+    }
+  }
   // A receptionist freed by check-in/training this minute can refill now.
   // The same intake-priority guard still wins over this second assignment pass.
   maybeAssignReceptionistWaterRefill(next, context);
+  if (welfareShiftBoundary || adoptingWelfare || trainingChangedPay) {
+    const previousStaff = new Map(state.employees.map(employee => [employee.id, employee]));
+    for (const employee of next.employees) {
+      const previous = previousStaff.get(employee.id);
+      observeEmployeeWelfare(next, employee, context, previous && getEmployeeEffectiveMorale(state, previous),
+        false, adoptingWelfare ? state.facilityTick : next.facilityTick);
+    }
+    if (welfareShiftBoundary && next.employees.some(employee => employee.resignationNotice?.length === 1) &&
+        !upcomingOperatingPostingIsUnderfunded(next, context)) {
+      for (const employee of next.employees) rollPaidEmployeeResignation(next, employee, context);
+    }
+  }
+  if (next.cashCents !== state.cashCents || next.nextFinancialPostingTick !== state.nextFinancialPostingTick) {
+    rescueFundedEmployees(next, context);
+  }
+  finishStaffExits(next, context);
   // Observe the settled minute before any detailed evidence can retire.
   advanceFacilityInspection(next, context);
   advanceInspectionPresentation(next, context);
@@ -9042,7 +9137,8 @@ function reduceAdvanceTick(
   synchronizeRoomUpkeepOutages(next, context);
   synchronizeFacilityConditionOccurrences(next, context);
   synchronizeFacilityOperationalAlertOccurrences(next, context, command.advancedAtRealMs ?? next.createdAtRealMs + next.facilityTick * 60_000);
-  if (!advanceGuidanceTips(next, context, command.advancedAtRealMs ?? next.createdAtRealMs + next.facilityTick * 60_000)) maybeEmitAmbientMessage(next, context);
+  const guidanceTime = command.advancedAtRealMs ?? next.createdAtRealMs + next.facilityTick * 60_000;
+  if (!advanceGuidanceTips(next, context, guidanceTime, state)) maybeEmitAmbientMessage(next, context);
 
   return recordReceipt(next, command, "applied", "Facility time advanced once.");
 }
@@ -9265,7 +9361,7 @@ function reduceSellRoom(
   const pediatricSalePlans = planPediatricRoomSale(next, context, room.id);
   if (room.roomDefinitionId === "room.gift_shop") cancelRetailOperationsForRoom(next, room.id, "The Gift Shop was sold before the trip finished.", context);
   interruptGardenRestsForRoomSale(next, room.id, context);
-  interruptGymBreaksForRoomSale(next, room.id, context);
+  interruptBreaksForRoomSale(next, room.id, context);
   reconcileEmployeeRoomSeats(next);
   const dismissedIds = new Set(salePreview.dismissedEmployees.map((employee) => employee.id));
   const interruptedOperationIds = interruptServiceOperationsForRoomSale(
@@ -9276,6 +9372,7 @@ function reduceSellRoom(
   );
   interruptServiceOperationsForEmployeeDismissal(next, dismissedIds);
   const dismissed = next.employees.filter((employee) => dismissedIds.has(employee.id));
+  if (dismissed.length > 0) settleStaffPay(next, context);
   next.departingEmployees ??= [];
   for (const employee of dismissed) {
     cancelEmployeeTrainingForDismissal(next, employee.id);
@@ -9843,6 +9940,13 @@ function reduceRemoveDoor(
   return recordReceipt(next, command, "applied", "Door removed.");
 }
 
+function admissionCapabilities(state: GameState, context: DomainContext): Set<string> {
+  if (!hasPendingEmployeeExits(state)) return getCurrentCapabilities(state, context);
+  const employees = state.employees.filter(employee => employeeCanAcceptWork(state, employee, context));
+  if (employees.length === state.employees.length) return getCurrentCapabilities(state, context);
+  return getCurrentCapabilities({ ...state, employees }, context);
+}
+
 function reduceAdmitPatient(
   state: GameState,
   command: Extract<GameCommand, { type: "ADMIT_PATIENT" }>,
@@ -9865,7 +9969,7 @@ function reduceAdmitPatient(
   if (procedureCaseRequiresSource(clinicalCase)) {
     return rejectCommand(state, command, "This live procedure case requires a matching scheduled OR or endoscopy source.");
   }
-  const eligibilityIssue = getClinicalCaseEligibilityIssue(state, clinicalCase, context);
+  const eligibilityIssue = getClinicalCaseEligibilityIssue(state, clinicalCase, context, admissionCapabilities(state, context));
   if (eligibilityIssue) return rejectCommand(state, command, eligibilityIssue);
   if (command.arrivalClass === "tutorial" && !clinicalCase.tutorialEligible) {
     return rejectCommand(state, command, "This case is not tutorial eligible.");
@@ -10045,6 +10149,7 @@ function reduceHireStaff(
     ),
     facilityTask: null,
   };
+  settleStaffPay(next, context);
   next.employees.push(employee);
   if (definition.id === "staff.radiologist") reconcileEmployeeRoomSeats(next);
   if (
@@ -10121,17 +10226,26 @@ function reduceSetEmployeeSalary(
     );
   }
   const next = cloneCommandState(state);
+  if (salary === employee.salaryPerExpenseInterval) {
+    return recordReceipt(next, command, "applied", "Employee salary is unchanged.");
+  }
+  settleStaffPay(next, context);
   const nextEmployee = next.employees.find(
     (candidate) => candidate.id === employee.id,
   )!;
-  nextEmployee.salaryPerExpenseInterval = salary;
-  nextEmployee.morale = getEffectiveEmployeeMorale(nextEmployee, context);
+  inheritEmployeeExitIndex(state, next);
+  const catchUp = applyEmployeePayChange(next, nextEmployee, salary, role, context);
+  for (const colleague of next.employees) {
+    const previous = state.employees.find(row => row.id === colleague.id)!;
+    observeEmployeeWelfare(next, colleague, context, getEmployeeEffectiveMorale(state, previous),
+      colleague.id === employee.id && catchUp);
+  }
   appendEvent(next, {
     id: `event.staff-salary.${employee.id}.${command.operationId}`,
     type: "staff_salary_changed",
     facilityTick: next.facilityTick,
     encounterId: null,
-    message: `${employee.displayName}'s salary is now $${salary} per expense cycle; morale is ${nextEmployee.morale}%.`,
+    message: `${employee.displayName}'s salary is now $${salary} per hour. Morale is ${Math.round(getEmployeeEffectiveMorale(next, nextEmployee))}%.`,
     priority: "informational",
     definitionId: "event.staff.salary-changed",
     target: {
@@ -10160,6 +10274,7 @@ function reduceTrainEmployee(
 function reduceFireEmployee(
   state: GameState,
   command: Extract<GameCommand, { type: "FIRE_EMPLOYEE" }>,
+  context: DomainContext,
 ): GameState {
   const employee = state.employees.find(
     (candidate) => candidate.id === command.employeeId,
@@ -10214,6 +10329,7 @@ function reduceFireEmployee(
   }
 
   const next = cloneCommandState(state);
+  settleStaffPay(next, context);
   cancelEmployeeTrainingForDismissal(next, command.employeeId);
   next.employees = next.employees.filter(
     (candidate) => candidate.id !== command.employeeId,
@@ -11189,7 +11305,7 @@ function reduceGameCommand(
     case "SET_EMPLOYEE_SALARY":
       return reduceSetEmployeeSalary(state, command, context);
     case "FIRE_EMPLOYEE":
-      return reduceFireEmployee(state, command);
+      return reduceFireEmployee(state, command, context);
     case "TRAIN_EMPLOYEE":
       return reduceTrainEmployee(state, command, context);
     case "COLLECT_LITTER":
@@ -11311,6 +11427,8 @@ export function gameReducer(
   if (next === input) {
     return state;
   }
+  inheritEmployeeExitIndex(state, next);
+  inheritStaffBreakRuntime(state, next);
   if (!next.lateProgression && next.facilityLevel >= 3) {
     // Use the pre-command XP: crossing a historical threshold after the update
     // must not grant legacy credit. Advancing from Level 2 starts the new policy.
@@ -11323,6 +11441,32 @@ export function gameReducer(
   }
   reconcilePediatricFamilies(next, context);
   if (next.operationReceipts[command.operationId]?.status === "applied") {
+    if (next.staffWelfareStartedAtTick === undefined &&
+        command.type !== "ADVANCE_TICK" && command.type !== "DEV_FAST_FORWARD" &&
+        command.type !== "SET_EMPLOYEE_SALARY" && command.type !== "SET_PAUSED" &&
+        command.type !== "SET_SIMULATION_SPEED" && command.type !== "RECORD_GUIDANCE_TOPIC_EXPOSURE" &&
+        command.type !== "ACKNOWLEDGE_ALERTS_TUTORIAL" && command.type !== "ACKNOWLEDGE_FINISH_PAGE") {
+      next.staffWelfareStartedAtTick = state.facilityTick;
+    }
+    if (command.type !== "ADVANCE_TICK" && command.type !== "DEV_FAST_FORWARD") {
+      const coverageChanged = command.type === "HIRE_STAFF" || command.type === "FIRE_EMPLOYEE" ||
+        command.type === "SELL_ROOM" || command.type === "PLACE_ROOM" || command.type === "UPGRADE_ROOM" ||
+        command.type === "PLACE_DOOR" || command.type === "REMOVE_DOOR" || command.type === "MOVE_ROOM" ||
+        command.type === "ROTATE_ROOM" || command.type === "APPLY_REMODEL_PLAN" || command.type === "LEVEL_UP";
+      if (coverageChanged) invalidateStaffBreakLayout(next);
+      if (coverageChanged || state.staffWelfareStartedAtTick === undefined && next.staffWelfareStartedAtTick !== undefined) {
+        const previousStaff = new Map(state.employees.map(employee => [employee.id, employee]));
+        for (const employee of next.employees) {
+          const previous = previousStaff.get(employee.id);
+          observeEmployeeWelfare(next, employee, context, previous && getEmployeeEffectiveMorale(state, previous));
+        }
+        if (coverageChanged) wakeEmployeeExitsForCoverage(next);
+      }
+      if (next.cashCents !== state.cashCents || command.type === "SET_EMPLOYEE_SALARY" || coverageChanged) {
+        rescueFundedEmployees(next, context);
+      }
+      if (command.type !== "SET_PAUSED" && command.type !== "SET_SIMULATION_SPEED") finishStaffExits(next, context);
+    }
     acknowledgeLevelFourCompletion(next, context);
     acknowledgeLevelFiveGoals(next, context);
     observeInspectionQuestions(next);

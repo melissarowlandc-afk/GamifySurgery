@@ -1,9 +1,11 @@
 import { PERIOP_POST_OP_NURSE_ATTENTION_MINUTES, PERIOP_PRE_OP_NURSE_ATTENTION_MINUTES } from "@gamify-surgery/balance-config";
 import { findCareAwareFacilityPath } from "./care-room-access";
+import { employeeCanAcceptWork, serviceAcceptedAt, wakeEmployeeExit, wakeEmployeeExitsForWork } from "./employee-exit";
 import { getEmployeeRoleTrainingPercent, getEmployeeTrainingWorkMinutes } from "./employee-training-effects";
 import { getEmployeeTrainingAvailability, getQueuedEmployeeTrainingDepartures, isEmployeeAwayForTraining } from "./employee-training";
 import { isEmployeeAssignedToOperationalRoom, isRoomOperationalForFacilityWork } from "./selectors";
 import { getPeriopBedWorkingPoints, periopPointKey } from "./periop-working-space";
+import { compareStaffExitPriority } from "./staff-dispatch";
 import type { DomainContext, EmployeeState, GameState, GridPoint, PeriopNurseAttentionState, PeriopNurseAttentionTask, ServiceOperationState } from "./types";
 
 type Phases = NonNullable<ServiceOperationState["frozenOperationPhases"]>;
@@ -80,7 +82,9 @@ function available(state: GameState, employee: EmployeeState, context: DomainCon
       (trip.servingEmployeeId === employee.id || trip.actorKind === "employee" && trip.actorId === employee.id));
 }
 
-function release(employee: EmployeeState | undefined, task: PeriopNurseAttentionTask, operationId: string): void {
+function release(state: GameState, employee: EmployeeState | undefined, task: PeriopNurseAttentionTask, operationId: string): void {
+  wakeEmployeeExit(state, task.employeeId);
+  wakeEmployeeExitsForWork(state, operationId);
   if (employee?.facilityTask?.kind === "periop_attention" && employee.facilityTask.targetId === operationId) {
     employee.facilityTask = null;
     employee.path = [{ ...employee.location }];
@@ -125,19 +129,25 @@ export function forecastPeriopNurseAttentionEnd(state: GameState, operation: Ser
       at = Math.max(at, now + travel(employee.path, employee.pathIndex) + duty.workMinutesRemaining);
       location = employee.path.at(-1) ?? location;
     }
-    return [{ id: employee.id, at, location, lastAssignment: employee.lastPeriopAttentionAssignedAtFacilityTick ?? -1 }];
+    return [{ id: employee.id, employee, at, location, lastAssignment: employee.lastPeriopAttentionAssignedAtFacilityTick ?? -1 }];
   });
   if (target.employeeId) return timelines.find((entry) => entry.id === target.employeeId)?.at ?? null;
   for (const { operation: queuedOperation, task } of getPeriopNurseAttentionQueue(state)) {
     const roomId = queuedOperation.periopBedReservation?.roomInstanceId;
     if (!roomId) return null;
-    const choice = timelines.slice().sort((a, b) => a.at - b.at || a.lastAssignment - b.lastAssignment || a.id.localeCompare(b.id)).flatMap((nurse) => {
+    const acceptedAt = serviceAcceptedAt(state, queuedOperation);
+    const choice = timelines.slice().sort((a, b) => a.at - b.at || compareStaffExitPriority(a.employee, b.employee) ||
+      a.lastAssignment - b.lastAssignment || a.id.localeCompare(b.id)).flatMap((nurse) => {
+      if (!employeeCanAcceptWork(state, nurse.employee, context, acceptedAt)) return [];
       const routes = getPeriopNurseStandingPoints(state, queuedOperation, context).map((standing) =>
         findCareAwareFacilityPath(state, context, nurse.location, standing, new Set([roomId])))
         .filter((path) => path.length > 0).sort((a, b) => a.length - b.length);
       return routes[0] ? [{ nurse, path: routes[0] }] : [];
     })[0];
-    if (!choice) return null;
+    if (!choice) {
+      if (queuedOperation.id === operation.id) return null;
+      continue;
+    }
     choice.nurse.lastAssignment = choice.nurse.at;
     choice.nurse.at += travel(choice.path) + task.remainingMinutes;
     choice.nurse.location = choice.path.at(-1)!;
@@ -153,7 +163,7 @@ export function advancePeriopNurseAttention(state: GameState, context: DomainCon
   for (const operation of state.serviceOperations) for (const task of operation.periopNurseAttention?.tasks ?? []) {
     const employee = state.employees.find((candidate) => candidate.id === task.employeeId);
     if (!active(operation) || operation.phaseIndex !== task.phaseIndex || operation.status !== "in_service" || task.completedAtFacilityTick !== null) {
-      if (task.employeeId) release(employee, task, operation.id);
+      if (task.employeeId) release(state, employee, task, operation.id);
       continue;
     }
     if (task.employeeId) {
@@ -161,7 +171,7 @@ export function advancePeriopNurseAttention(state: GameState, context: DomainCon
         employee.facilityTask?.kind === "periop_attention" && employee.facilityTask.targetId === operation.id &&
         task.standingPoint && getPeriopNurseStandingPoints(state, operation, context).some((point) => same(point, task.standingPoint)) &&
         !state.retailExternalActors.some(actor => actor.lifecycle !== "departed" && (same(actor.location, task.standingPoint) || same(actor.path.at(-1), task.standingPoint)));
-      if (!valid) release(employee, task, operation.id);
+      if (!valid) release(state, employee, task, operation.id);
       else if (employee.pathIndex >= employee.path.length - 1 && same(employee.location, task.standingPoint) &&
         same(operation.actorKind === "encounter" ? state.encounters[operation.actorId]?.patientLocation : operation.location, operation.periopBedReservation?.endpoint)) {
         // Arrival ends the walking interval; attention starts after that instant.
@@ -172,7 +182,7 @@ export function advancePeriopNurseAttention(state: GameState, context: DomainCon
         task.lastProgressAtFacilityTick = state.facilityTick;
         if (task.remainingMinutes === 0) {
           task.completedAtFacilityTick = state.facilityTick;
-          release(employee, task, operation.id);
+          release(state, employee, task, operation.id);
         } else employee.facilityTask!.workMinutesRemaining = task.remainingMinutes;
       } else task.lastProgressAtFacilityTick = state.facilityTick;
     }
@@ -187,7 +197,8 @@ export function advancePeriopNurseAttention(state: GameState, context: DomainCon
   const nurses = state.employees.filter((employee) => available(state, employee, context) && !trainingDepartures.has(employee.id))
     // FIFO patients, longest-rested eligible nurse. Always picking the first
     // employee ID starves colleagues when procedure returns are staggered.
-    .sort((a, b) => (a.lastPeriopAttentionAssignedAtFacilityTick ?? -1) - (b.lastPeriopAttentionAssignedAtFacilityTick ?? -1) || a.id.localeCompare(b.id));
+    .sort((a, b) => compareStaffExitPriority(a, b) ||
+      (a.lastPeriopAttentionAssignedAtFacilityTick ?? -1) - (b.lastPeriopAttentionAssignedAtFacilityTick ?? -1) || a.id.localeCompare(b.id));
   const queue = getPeriopNurseAttentionQueue(state);
   if (!nurses.length || !queue.length) return;
   const visitorClaims = new Set(state.retailExternalActors.filter(actor => actor.lifecycle !== "departed")
@@ -201,10 +212,11 @@ export function advancePeriopNurseAttention(state: GameState, context: DomainCon
   for (const { operation, task } of queue) {
     const bed = operation.periopBedReservation;
     if (!bed || !isRoomOperationalForFacilityWork(state, bed.roomInstanceId, context)) continue;
+    const acceptedAt = serviceAcceptedAt(state, operation);
     let assigned = false;
     const points = getPeriopNurseStandingPoints(state, operation, context);
     for (const nurse of nurses) {
-      if (nurse.facilityTask) continue;
+      if (nurse.facilityTask || !employeeCanAcceptWork(state, nurse, context, acceptedAt)) continue;
       for (const standing of points.slice().sort((a, b) =>
         (Math.abs(a.x - nurse.location.x) + Math.abs(a.y - nurse.location.y)) -
         (Math.abs(b.x - nurse.location.x) + Math.abs(b.y - nurse.location.y)))) {
@@ -281,7 +293,7 @@ export function reconcilePeriopNurseAttentionReservations(state: GameState, cont
     if (claims.has(task.employeeId) || spot && spots.has(spot)) throw new Error("The saved peri-op nurse is double booked.");
     if (!patientAtBed(state, operation) || !employee || employee.facilityTask?.kind !== "periop_attention" || employee.facilityTask.targetId !== operation.id ||
       isEmployeeAwayForTraining(employee) || !getPeriopNurseStandingPoints(state, operation, context).some((point) => same(point, task.standingPoint))) {
-      release(employee, task, operation.id);
+      release(state, employee, task, operation.id);
       continue;
     }
     claims.add(task.employeeId);

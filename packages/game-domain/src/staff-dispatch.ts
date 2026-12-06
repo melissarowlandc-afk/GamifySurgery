@@ -1,5 +1,10 @@
 import type { DiagnosticOrderPlan, DiagnosticResourceChoice, EmployeeState, GameState } from "./types";
 
+/** A draining employee is a fallback for an already accepted patient's work. */
+export function compareStaffExitPriority(left: EmployeeState, right: EmployeeState): number {
+  return Number(left.resignationNotice?.[1] === 2) - Number(right.resignationNotice?.[1] === 2);
+}
+
 /** Home assignments are dispatch preferences, never a replacement for routing. */
 export function compareStaffHomePreference(left: EmployeeState, right: EmployeeState, roomId: string): number {
   return Number(right.homeRoomInstanceId === roomId) - Number(left.homeRoomInstanceId === roomId);

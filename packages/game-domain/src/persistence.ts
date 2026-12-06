@@ -16,11 +16,13 @@ import {
   EMPLOYEE_DISCUSSION_FIRST_DELAY_MINUTES,
   employeeDiscussionCaseIsRuntimeSafe,
 } from "./employee-discussions";
-import { alertCadencePolicy } from "./alert-cadence";
+import { alertCadencePolicy, operatingDayMinutes } from "./alert-cadence";
 import { employeeDepartureRiskCadenceGroup } from "./departure-risk-alerts";
 import {
   getServiceIncomeLine,
   LEGACY_STAFF_BREAK_DURATION_MINUTES,
+  MAX_PAY_STRAIN_POINTS,
+  PAY_STRAIN_UNITS_PER_POINT,
   DIAGNOSTIC_READING_WORKSTATIONS,
   PROTOTYPE_ALERT_SCHEDULING,
   PROTOTYPE_AMBIENT_ALERT_DEFINITIONS,
@@ -126,6 +128,53 @@ export function serializeGameState(state: GameState): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function readStaffWelfareTick(value: unknown, facilityTick: number, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > facilityTick) {
+    throw new Error(`The saved staff welfare clock ${field} is invalid.`);
+  }
+  return value;
+}
+
+function readEmployeeWelfare(
+  raw: Record<string, unknown>,
+  employee: EmployeeState,
+  role: ReturnType<typeof getStaffRoleDefinition>,
+  facilityTick: number,
+): void {
+  const review = readStaffWelfareTick(raw.payReviewAtTick, facilityTick, "payReviewAtTick");
+  if (review !== undefined) employee.payReviewAtTick = review;
+
+  const highWater = raw.payHighWater;
+  if (highWater !== undefined) {
+    if (!role || typeof highWater !== "number" || !Number.isFinite(highWater) ||
+        highWater <= employee.salaryPerExpenseInterval || highWater > role.maximumSalaryPerExpenseInterval) {
+      throw new Error("The saved employee pay high-water mark is invalid.");
+    }
+    employee.payHighWater = highWater;
+  }
+
+  const strain = raw.payStrainU;
+  if (strain !== undefined) {
+    if (typeof strain !== "number" || !Number.isSafeInteger(strain) ||
+        strain < 0 || strain > MAX_PAY_STRAIN_POINTS * PAY_STRAIN_UNITS_PER_POINT) {
+      throw new Error("The saved employee pay strain is invalid.");
+    }
+    employee.payStrainU = strain;
+  }
+
+  const notice = raw.resignationNotice;
+  if (notice !== undefined) {
+    if (!Array.isArray(notice) || (notice.length !== 1 && notice.length !== 2) ||
+        (notice.length === 2 && notice[1] !== 1 && notice[1] !== 2)) {
+      throw new Error("The saved employee resignation notice is invalid.");
+    }
+    const tick = readStaffWelfareTick(notice[0], facilityTick, "resignationNotice");
+    if (tick === undefined) throw new Error("The saved employee resignation notice is invalid.");
+    employee.resignationNotice = notice.length === 1 ? [tick] : [tick, notice[1] as 1 | 2];
+  }
 }
 
 function isSpecialtyId(value: unknown): value is string {
@@ -1204,7 +1253,8 @@ function normalizeServiceOperations(
         frozenOperationPhases[0]!.id !== work.phaseId ||
         raw.createdAtFacilityTick < reading.acceptedAtTick ||
         (raw.status === "in_service" ? reading.durationMinutes === null || started === null || ends === null || !work.resource ||
-          started < reading.readyAtTick! || !readingMinutesEqual(ends - started, work.remainingMinutes, ends)
+          started < reading.readyAtTick! || !readingMinutesEqual(ends - started, work.remainingMinutes, ends) &&
+            !readingMinutesEqual(Math.max(0, ends - Math.max(started, facilityTick)), work.remainingMinutes, ends)
           : raw.status === "completed" ? reading.durationMinutes === null || started === null || ends === null || raw.completedAtFacilityTick !== ends ||
             started < reading.readyAtTick! || ends < started || ends - started > work.durationMinutes + 1e-9
             : started !== null || ends !== null) ||
@@ -3190,6 +3240,15 @@ function migrateVersionTwo(
     parsed.facilityTick >= 0
       ? parsed.facilityTick
       : 0;
+  const welfareEpoch = readStaffWelfareTick(parsed.staffWelfareStartedAtTick, parsedFacilityTick, "staffWelfareStartedAtTick");
+  const welfareCursor = readStaffWelfareTick(parsed.staffWelfareSettledAtTick, parsedFacilityTick, "staffWelfareSettledAtTick");
+  if (welfareCursor !== undefined) {
+    const dayMinutes = operatingDayMinutes(context);
+    const shiftStart = parsedFacilityTick - parsedFacilityTick % dayMinutes;
+    if (welfareEpoch === undefined || welfareCursor < Math.max(welfareEpoch, shiftStart)) {
+      throw new Error("The saved staff welfare settlement is outside the current shift or predates adoption.");
+    }
+  }
   const parsedCash =
     typeof parsed.cash === "number" && Number.isFinite(parsed.cash)
       ? parsed.cash
@@ -3717,6 +3776,7 @@ function migrateVersionTwo(
       facilityTask,
     };
     if (candidate.training !== undefined) employee.training = normalizeEmployeeTraining(candidate.training, employee, next.facilityTick);
+    readEmployeeWelfare(candidate, employee, role, next.facilityTick);
     return [employee];
   });
   if (parsed.employeeTrainingSequence !== undefined || next.employees.some((employee) => employee.training)) {

@@ -43,13 +43,15 @@ const pinsByOpening = {
     patches: "f4a67569545fd3698f9936c0d2bd08f915fabcf3080f3c2211a497f192b552f9",
     sealed: "64a7928fe0d2844c3c0c35db70f6fdf4c3e94fe2639a149d6471071d663152a2",
   },
-  // Release 61 plus the restored M1/M2 morale work.
+  // Release 67 with accepted morale/pay.
   "dfdec55ce18b5e25275f46b459a5e97a24abf0b63fb083f0c645f6ad84a554e6": {
     ...sharedPins,
-    state: "22c52ed7aa573e1cb3c22a2384a6bc9fbe7bd1aa0c29315f44be9f84f8d88ac9",
-    records: "4f8a091f10353cc864029c0c4d0f69859de203a6a023757a3059df57e8c9e143",
-    patches: "c908b1750fa4d85eac7553508193108a7c7b28b68f82a07c5a9fb44f21572a7d",
-    sealed: "1334991dbcd8ce81e2f0f78f4ede32c4c66c7b53af1b791363934d2fac5302b5",
+    guidance: "048ceda21bbd540ef2e3d631362232bcb20cd440acdcb17194a539308a46d713",
+    ids: "51836728ee6972437002af6f309c87425c63a0dbfdc9ebd2811b4b56b4ba5d08",
+    state: "7ad772e72f5e76a808d05afeac5e9265678c151e3c0ff8868b7dd1b496155cfb",
+    records: "5a5a8c78050d4904148aa135930c383e11595afe5bd3d33bb18ea89a8895e9d1",
+    patches: "77c40d829a36e2908aff777ff61712d7b8757d86e8c409e0519092618787da0e",
+    sealed: "8ac7c915bbf068f46ccc0bbd11322d132231621782f497e97a80bb2e8364eb18",
   },
 };
 

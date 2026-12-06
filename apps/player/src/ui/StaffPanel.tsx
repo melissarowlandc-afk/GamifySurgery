@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { PixelAvatar } from "./PixelAvatar";
 import { ExecutiveManagementFacts } from "./ExecutiveManagementFacts";
+import { StaffPayDetails } from "./StaffPayDetails";
 import { formatFacilityDuration } from "../session/facilityDuration";
 import { equalParsedJson } from "../session/cloud/codecWorkerJsonEqual";
 import type { CodecJson } from "../session/cloud/codecJson";
@@ -19,7 +20,7 @@ interface StaffPanelProps {
   requestedTraining?: { employeeId: string; requestKey: number } | null;
   onHire: (staffRoleDefinitionId: string) => void;
   onDecreaseSalary: (employeeId: string) => void;
-  onIncreaseSalary: (employeeId: string) => void;
+  onIncreaseSalary: (employeeId: string, catchUpSalary?: number) => void;
   onFire: (employeeId: string) => void;
   onTrain?: (employeeId: string) => void;
 }
@@ -269,7 +270,7 @@ interface StaffMemberCardProps {
   onOpenPopover: (kind: "fire" | "train") => void;
   onClosePopover: () => void;
   onDecreaseSalary: (employeeId: string) => void;
-  onIncreaseSalary: (employeeId: string) => void;
+  onIncreaseSalary: (employeeId: string, catchUpSalary?: number) => void;
   onFire: (employeeId: string) => void;
   onTrain?: (employeeId: string) => void;
 }
@@ -345,6 +346,7 @@ function StaffMemberCard({
         </button>
       </div>
 
+      <StaffPayDetails employee={employee} onIncreaseSalary={onIncreaseSalary} />
       <ExecutiveManagementFacts view={employee.executiveManagement} />
       <div className="staff-card-actions">
         {training && inTrainingFlow ? (

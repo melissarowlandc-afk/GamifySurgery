@@ -6,11 +6,13 @@ import { getRoomDefinitionUpgradeCosts } from "./room-upgrades";
 import { LEVEL_FIVE_ROOM_DEFINITIONS } from "./level-five-rooms";
 import { LEVEL_FIVE_STAGE_DEFINITION } from "./level-five-progression";
 import { STAFF_BREAK_POLICY } from "./staff-breaks";
+import { STAFF_WELFARE_POLICY } from "./staff-welfare";
 
 export const PROTOTYPE_BALANCE_RELEASE = validatePrototypeBalanceRelease({
   id: "balance.synthetic.prototype.v1",
   schemaVersion: 1,
   publicationStatus: "prototype_unpublished",
+  staffWelfare: STAFF_WELFARE_POLICY,
   facility: {
     // Zoom 1 frames roughly the central 16 columns. Zooming out reveals the
     // full 24-column buildable site so expansion adds usable grid space.

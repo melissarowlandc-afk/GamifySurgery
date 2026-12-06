@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { getCurrentPeriopNurseAttention, getPeriopNurseAttentionQueue, getPeriopNurseStandingPoints,
-  isEmployeeAwayForTraining, PROTOTYPE_DOMAIN_CONTEXT, startRetailPurchase } from "../src";
+  isEmployeeAwayForTraining, PROTOTYPE_DOMAIN_CONTEXT, startRetailPurchase, type GameState } from "../src";
 import { getPlacedRoomIdleSpots } from "../src/employee-idle-spots";
 import { periopFlowFixture, periopNurses } from "./periop-nurse-flow-fixture";
+import { advance, legacySave } from "./staff-welfare.fixture";
 
 describe("Owner periop nurse flow reproduction", () => {
   it.each([2, 3])("shares closely arriving visits and staggered recovery checks across %i normally hired nurses", (count) => {
@@ -153,15 +154,15 @@ describe("Owner periop nurse flow reproduction", () => {
   it("lets idle nurses use the real coffee trip and Level-3 break room before returning to staff seats", () => {
     const clinic = periopFlowFixture(2, 3, { amenities: true });
     const [coffee, resting] = periopNurses(clinic.state);
-    const coffeeId = startRetailPurchase(clinic.state, "income.coffee", "employee", coffee!.id, PROTOTYPE_DOMAIN_CONTEXT);
+    // Morale/pay design 188–190: the resting worker's draw is due at minute 56.
+    // Observe the coffee walk from acceptance while waiting for the other nurse.
+    let state: GameState = { ...legacySave(clinic.state, { moods: { [resting!.id]: 50 } }), campaignSeed: "t0b.coffee-nurse.52" };
+    const coffeeId = startRetailPurchase(state, "income.coffee", "employee", coffee!.id, PROTOTYPE_DOMAIN_CONTEXT);
     expect(coffeeId).not.toBeNull();
-    resting!.morale = 50;
-    clinic.advance();
-    expect(clinic.state.employees.find((employee) => employee.id === resting!.id)!.facilityTask?.kind).toBe("take_break");
     let walkedForCoffee = false;
     let satOnBreak = false;
     for (let minute = 0; minute < 100; minute++) {
-      const state = clinic.advance();
+      state = advance(state);
       const trip = state.retailOperations.find((operation) => operation.id === coffeeId)!;
       const buyer = state.employees.find((employee) => employee.id === coffee!.id)!;
       const onBreak = state.employees.find((employee) => employee.id === resting!.id)!;
@@ -170,16 +171,17 @@ describe("Owner periop nurse flow reproduction", () => {
         walkedForCoffee ||= buyer.pathIndex < buyer.path.length - 1;
       }
       satOnBreak ||= onBreak.facilityTask?.kind === "take_break" && onBreak.pathIndex === onBreak.path.length - 1;
-      if (trip.status === "completed" && onBreak.lastBreakAtFacilityTick !== null && onBreak.lastBreakAtFacilityTick !== undefined) break;
+      if (trip.status === "completed" && satOnBreak && onBreak.facilityTask?.kind !== "take_break" &&
+          onBreak.lastBreakAtFacilityTick !== null && onBreak.lastBreakAtFacilityTick !== undefined) break;
     }
     expect(walkedForCoffee).toBe(true);
     expect(satOnBreak).toBe(true);
     const returnedToSeat = new Set<string>();
-    for (let minute = 0; minute < 30; minute++) for (const employee of periopNurses(clinic.advance())) {
+    for (let minute = 0; minute < 30; minute++) for (const employee of periopNurses(state = advance(state))) {
       expect(employee.facilityTask).toBeNull();
-      if (getPlacedRoomIdleSpots(clinic.state.rooms.find((room) => room.id === employee.homeRoomInstanceId)!).some((spot) =>
+      if (getPlacedRoomIdleSpots(state.rooms.find((room) => room.id === employee.homeRoomInstanceId)!).some((spot) =>
         spot.tile.x === employee.location.x && spot.tile.y === employee.location.y)) returnedToSeat.add(employee.id);
     }
-    expect(returnedToSeat.size, JSON.stringify(periopNurses(clinic.state))).toBe(2); // They may leave again on their idle schedule.
+    expect(returnedToSeat.size, JSON.stringify(periopNurses(state))).toBe(2); // They may leave again on their idle schedule.
   });
 });

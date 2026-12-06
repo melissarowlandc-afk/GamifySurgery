@@ -566,6 +566,17 @@ export interface EmployeeTrainingView {
   incrementBenefitLabel: string | null;
 }
 
+export interface StaffPayOfferView {
+  salary: number;
+  operatingDayIncrease: number;
+  moraleAfter: number;
+}
+
+export interface StaffNoticeView {
+  badge: string;
+  cause: "Unpaid payroll" | "Pay pressure" | "Wellbeing";
+}
+
 export interface StaffMemberView {
   executiveManagement?: ExecutiveManagementView;
   id: string;
@@ -582,6 +593,10 @@ export interface StaffMemberView {
   training?: EmployeeTrainingView;
   /** Numeric hourly salary for Management payroll totals. */
   salaryPerHour?: number;
+  expectedHourlyPay?: number;
+  catchUpOffer?: StaffPayOfferView;
+  payAdvice?: string;
+  welfareNotice?: StaffNoticeView;
   /** Role-average benefit if this employee completes their next level. */
   trainingTeamAverageAfterLabel?: string;
 }
@@ -804,8 +819,7 @@ export interface MessageBoardItemView {
   persistent?: boolean;
   targetType?: MessageBoardTargetType;
   targetId?: string;
-  /** M3 can add tip rows without changing the board or gameplay history. */
-  rowKind?: "event" | "humor" | "milestone" | "resolved" | "day_summary" | "tip";
+  rowKind?: "event" | "humor" | "milestone" | "resolved" | "day_summary" | "tip" | "staff_notice";
   guidanceTopicIds?: readonly string[];
   speaker?: string;
   action?: ClinicAlertAction;

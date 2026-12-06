@@ -25,7 +25,7 @@ interface ManagementPanelProps {
   onExitManagementMode: () => void;
   onHire: (staffRoleDefinitionId: string) => void;
   onDecreaseSalary: (employeeId: string) => void;
-  onIncreaseSalary: (employeeId: string) => void;
+  onIncreaseSalary: (employeeId: string, catchUpSalary?: number) => void;
   onFire: (employeeId: string) => void;
   onTrain?: (employeeId: string) => void;
   onAppointmentsEnabledChange: (enabled: boolean) => void;

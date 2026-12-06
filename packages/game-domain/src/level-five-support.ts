@@ -1,4 +1,4 @@
-import { APPROVED_LEVEL5_SUPPORT_ROUTES, getRoomUpgradePoints, LEVEL_FIVE_SUPPORT_TUNING } from "@gamify-surgery/balance-config";
+import { APPROVED_LEVEL5_SUPPORT_ROUTES, getRoomUpgradePoints, LEVEL_FIVE_SUPPORT_TUNING, PAY_STRAIN_UNITS_PER_POINT } from "@gamify-surgery/balance-config";
 import { findCareAwareFacilityPath } from "./care-room-access";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
 import type { DomainContext, EmployeeState, GameState, GardenVisitBenefit, GridPoint, PatientAmenityTripState, PlacedRoom } from "./types";
@@ -10,10 +10,11 @@ export function getFounderOfficeMoraleBonus(state: Pick<GameState, "facilityLeve
     getRoomUpgradePoints(office.roomDefinitionId, office.upgradeLevel, "founder_office_morale_points") : 0;
 }
 
-/** Current stored/earned morale plus one reversible ownership modifier. */
-export function getEmployeeEffectiveMorale(state: Pick<GameState, "facilityLevel" | "rooms">, employee: Pick<EmployeeState, "morale">): number {
-  if (state.facilityLevel < 5) return employee.morale;
-  return Math.max(0, Math.min(100, employee.morale + getFounderOfficeMoraleBonus(state)));
+/** Cap earned wellbeing and ownership before accounting for settled pay pressure. */
+export function getEmployeeEffectiveMorale(state: Pick<GameState, "facilityLevel" | "rooms">, employee: Pick<EmployeeState, "morale" | "payStrainU">): number {
+  const wellbeing = Math.max(0, Math.min(100, employee.morale + getFounderOfficeMoraleBonus(state)));
+  if (employee.payStrainU === undefined) return wellbeing;
+  return Math.max(0, wellbeing - employee.payStrainU / PAY_STRAIN_UNITS_PER_POINT);
 }
 
 export function getAverageEffectiveStaffMorale(state: Pick<GameState, "facilityLevel" | "rooms" | "employees">): number | null {

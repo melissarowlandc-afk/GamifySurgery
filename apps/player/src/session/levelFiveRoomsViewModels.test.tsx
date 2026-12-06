@@ -62,8 +62,12 @@ describe("M2 shared catalog, desktop and phone parity", () => {
       expect(owned).toMatchObject({ upgradeable: active, maxUpgradeLevel: 5, canUpgrade: active, accessProblem: false });
       if (!active) expect(owned.benefit?.note).toContain("not active");
       else if (site.roomDefinitionId === "room.staff_gym") {
-        expect(owned.benefit?.note).toMatch(/^Staff below 90 morale take 15-minute gym breaks for \+5 morale, plus \+2 per upgrade\./);
-        expect(owned.benefit?.note).toContain("All staff gain +1 daily morale, plus +1 per upgrade");
+        const note = owned.benefit?.note;
+        expect(note).toMatch(/\b(?:below|under)\s+80\b[^.]*\bdue\b[^.]*\brecovery break\b/i);
+        expect(note).toMatch(/\b(?:once|one (?:break|attempt|offer))\b[^.]*\b(?:shift|operating day)\b[^.]*\bincluding\b[^.]*\b(?:full morale|100%?(?:\s+morale)?)(?=\W|$)/i);
+        expect(note).toMatch(/\b(?:seated,?\s+15-minute|15-minute seated) breaks? for \+5 morale\b/i);
+        expect(note).toMatch(/\bAll staff gain \+1 (?:daily morale|morale per operating day), plus \+1 per upgrade,? from the best operational Break Room or gym\b/i);
+        expect(owned.benefit?.perUpgradeLabel).toMatch(/\+2 (?:staff )?morale points? (?:after gym use|per (?:gym )?break)\b/i);
       } else expect(owned.benefit?.note).toMatch(/Ownership|Completed|Adult visitors|Daily seated management|revenue|sales/);
       expect(view.selectedRoomBuild).toMatchObject({ canUpgrade: active, canSell: true, canMove: true, accessProblem: false });
       expect(view.selectedRoomBuild!.resaleValueLabel).toMatch(/refund/);

@@ -62,6 +62,7 @@ export * from "./spatial";
 export { validateRoomRemodelPlan, roomHasActiveRemodelWork } from "./room-remodel";
 export type { RemodelValidation } from "./room-remodel";
 export * from "./staff";
+export { getEmployeePayQuote, type EmployeePayQuote } from "./staff-welfare";
 export * from "./test-choice-orders";
 export * from "./types";
 export * from "./founder-seats";

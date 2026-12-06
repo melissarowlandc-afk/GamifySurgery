@@ -1,5 +1,6 @@
 import { getServiceIncomeForRoute } from "@gamify-surgery/balance-config";
 import type { DecisionNode } from "@gamify-surgery/clinical-content";
+import { wakeEmployeeExitsForWork } from "./employee-exit";
 import { forecastDiagnosticOrderPlan, getDiagnosticOrderPlans, hasOutstandingDiagnosticWork } from "./diagnostic-timing";
 import { startDiagnosticAcquisitionOperation, startDiagnosticProcessingOperation } from "./service-operations";
 import { enableReadingPhase } from "./room-upgrade-reading";
@@ -253,6 +254,7 @@ export function advanceDiagnosticOrders(state: GameState, context: DomainContext
     if (visitor) visitor.diagnosticTiming = plan;
     else if (encounter) replaceDiagnosticOrderPlan(encounter, plan);
     if (encounter && !careWasComplete && plan.careComplete.reachedAtTick !== null) {
+      wakeEmployeeExitsForWork(state, encounter.id);
       if (encounter.testOnlyContinuation?.diagnosticTiming?.orderId === plan.orderId) {
         encounter.testOnlyContinuation.status = "completed";
         encounter.testOnlyContinuation.completedAtFacilityTick = Math.ceil(plan.careComplete.reachedAtTick);

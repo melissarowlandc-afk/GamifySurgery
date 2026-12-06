@@ -1,5 +1,6 @@
 import { declaredProcedurePresentation, procedureConsultPresentations, serviceConsultBlocksPhase } from "./founder-consults";
 import { bindRoutineClinicWork } from "./clinic-work";
+import { employeeCanAcceptWork, employeeHasPendingExit, hasPendingEmployeeExits, serviceAcceptedAt, wakeEmployeeExit, wakeEmployeeExitsForWork } from "./employee-exit";
 import { clinicConsultPresentations } from "./clinic-consults";
 import { pediatricConsultPresentations } from "./clinic-consult-topics";
 import { observeInspectionReceipt } from "./facility-inspection";
@@ -54,7 +55,7 @@ import { repairCompanionPeriopWorkingSpace } from "./procedure-companions";
 import { bindServiceOperationRoomRevenue, cloneRoomUpgradeRevenueQuote, createRoomUpgradeRevenueQuote } from "./room-upgrades";
 import { bindServiceOperationRecoveryExperience, cloneRoomUpgradeRecoveryQuote, completeServiceOperationRecoveryExperience, completeWaitingRoomExperience, createRoomUpgradeRecoveryQuote } from "./room-upgrade-experience";
 import { getProcedureStaffStandingSpots, getProceduralSpecialistReadyAt, isProceduralSpecialistRole, usesApprovedProcedureStaffSpots } from "./procedural-staffing";
-import { compareStaffHomePreference, hasQueuedHomeRoomWork } from "./staff-dispatch";
+import { compareStaffExitPriority, compareStaffHomePreference, hasQueuedHomeRoomWork } from "./staff-dispatch";
 import { chooseWaitingAreaDestination, serviceWaitingPointKind } from "./waiting-destinations";
 import { APP_APPOINTMENT_INCOME_LINE_ID, APP_APPOINTMENT_INCOME_LINE_IDS, PEDIATRIC_APPOINTMENT_INCOME_LINE_ID,
   appAppointmentKind, appAppointmentRoomDefinitionId, bindAppAppointmentRevenue, getAppAppointmentHomes, getScoredExaminationRoomIds,
@@ -386,7 +387,7 @@ function isServiceEmployeeOperational(
   return isEmployeeAssignedToOperationalRoom(state, employeeId, context);
 }
 
-function installedAndOperational(state: GameState, line: ServiceIncomeLine, context: DomainContext): boolean {
+function installedAndOperational(state: GameState, line: ServiceIncomeLine, context: DomainContext, acceptedAtTick?: number): boolean {
   if (!line.operation || state.facilityLevel < line.minimumFacilityLevel || pendingAppClinicService(line.id)) return false;
   const phases = line.operation.phases;
   const capabilities = getCurrentCapabilities(state, context);
@@ -395,7 +396,7 @@ function installedAndOperational(state: GameState, line: ServiceIncomeLine, cont
     (room) => room.roomDefinitionId === definitionId && isRoomOperationalForFacilityWork(state, room.id, context),
   ))) return false;
   if (!requiredStaffRoles(phases).every((roleId) => state.employees.some(
-    (employee) => employee.staffRoleDefinitionId === roleId &&
+    (employee) => employee.staffRoleDefinitionId === roleId && employeeCanAcceptWork(state, employee, context, acceptedAtTick) &&
       (isServiceEmployeeOperational(state, employee.id, roleId, context) ||
         isEmployeeAwayForTraining(employee) && isEmployeeAssignedToOperationalRoom(state, employee.id, context)),
   ))) return false;
@@ -406,6 +407,7 @@ function installedAndOperational(state: GameState, line: ServiceIncomeLine, cont
     providerPhase.founderEligible || state.employees.some(
       (employee) =>
         providerPhase.providerRoleDefinitionIds?.includes(employee.staffRoleDefinitionId) &&
+        employeeCanAcceptWork(state, employee, context, acceptedAtTick) &&
         (employee.staffRoleDefinitionId === "staff.app" ? isEmployeeAssignedToOperationalRoom(state, employee.id, context) : isEmployeeOperational(state, employee.id, context) ||
           isEmployeeAwayForTraining(employee) && isEmployeeAssignedToOperationalRoom(state, employee.id, context)),
     ),
@@ -444,7 +446,7 @@ export function getFunctionalScheduledEndoscopyCapacity(
   const operationalStaffCount = (roleId: string) =>
     state.employees.filter(
       (employee) =>
-        employee.staffRoleDefinitionId === roleId &&
+        employee.staffRoleDefinitionId === roleId && employeeCanAcceptWork(state, employee, context) &&
         isEmployeeAssignedToOperationalRoom(state, employee.id, context),
     ).length;
 
@@ -477,7 +479,7 @@ export function getFunctionalScheduledAmbulatoryOperationCapacity(
   const operationalStaffCount = (roleId: string) =>
     state.employees.filter(
       (employee) =>
-        employee.staffRoleDefinitionId === roleId &&
+        employee.staffRoleDefinitionId === roleId && employeeCanAcceptWork(state, employee, context) &&
         isEmployeeAssignedToOperationalRoom(state, employee.id, context),
     ).length;
 
@@ -510,6 +512,7 @@ export function getRemoteWorkQueueAvailability(
   const staffCapacities = requiredStaffRoles(line.operation.phases).map((roleId) =>
     state.employees.filter((employee) =>
       employee.staffRoleDefinitionId === roleId &&
+      employeeCanAcceptWork(state, employee, context) &&
       isEmployeeAssignedToOperationalRoom(state, employee.id, context),
     ).length,
   );
@@ -786,12 +789,14 @@ function availablePeriopBedReservation(
   return null;
 }
 
-function diagnosticProcessingChoices(state: GameState, operation: ServiceOperationState, context: DomainContext): DiagnosticResourceChoice[] {
+function diagnosticProcessingChoices(state: GameState, operation: ServiceOperationState, context: DomainContext, accepting = false): DiagnosticResourceChoice[] {
   const work = operation.diagnosticPhaseWork!;
   const reading = work.kind === "interpretation";
   const roomDefinitionId = reading ? "room.reading" : "room.laboratory";
   const roleId = reading ? "staff.radiologist" : "staff.laboratory_technician";
+  const acceptedAt = accepting ? serviceAcceptedAt(state, operation) : undefined;
   return state.employees.filter((employee) => employee.staffRoleDefinitionId === roleId && employee.homeRoomInstanceId &&
+    (!accepting || employeeCanAcceptWork(state, employee, context, acceptedAt)) &&
     isEmployeeAssignedToOperationalRoom(state, employee.id, context)).flatMap((employee) => {
     const room = state.rooms.find((candidate) => candidate.id === employee.homeRoomInstanceId && candidate.roomDefinitionId === roomDefinitionId);
     const definition = room ? getRoomDefinition(room.roomDefinitionId, context) : null;
@@ -826,11 +831,19 @@ function diagnosticPhysicalChoiceCompatible(state: GameState, operation: Service
   return true;
 }
 
+function canReserveDiagnosticPhysicalChoice(state: GameState, operation: ServiceOperationState, context: DomainContext, acceptedAtTick: number): boolean {
+  if (!diagnosticPhysicalChoiceCompatible(state, operation, context)) return false;
+  const resource = operation.diagnosticPhysicalWork?.phaseBindings[operation.phaseIndex]?.resource;
+  if (!resource || !hasPendingEmployeeExits(state)) return true;
+  const employees = resource.provider?.kind === "employee" ? [...resource.employeeIds, resource.provider.employeeId] : resource.employeeIds;
+  return employees.every(id => state.employees.some(employee => employee.id === id && employeeCanAcceptWork(state, employee, context, acceptedAtTick)));
+}
+
 function queueDiagnosticProcessing(state: GameState, operation: ServiceOperationState): void {
   const work = operation.diagnosticPhaseWork!;
-  if (operation.status === "in_service" && operation.phaseEndsAtFacilityTick !== null) work.remainingMinutes = work.readingUpgradeWork && operation.phaseStartedAtFacilityTick !== null
-    ? Math.max(0, work.remainingMinutes - Math.max(0, state.facilityTick - operation.phaseStartedAtFacilityTick))
-    : Math.max(0, operation.phaseEndsAtFacilityTick - state.facilityTick);
+  if (operation.status === "in_service" && operation.phaseEndsAtFacilityTick !== null) {
+    work.remainingMinutes = diagnosticMinutesToEnd(state, operation);
+  }
   releaseResources(state, operation);
   work.resource = null;
   operation.status = "waiting_for_resources";
@@ -846,7 +859,7 @@ interface ReadingHandoff { resource: DiagnosticResourceChoice; atTick: number }
 function tryReserveDiagnosticProcessing(state: GameState, operation: ServiceOperationState, line: ServiceIncomeLine, context: DomainContext, handoff?: ReadingHandoff): boolean {
   const work = operation.diagnosticPhaseWork!;
   if (work.readingUpgradeWork && (work.readingUpgradeWork.readyAtTick === null || (handoff?.atTick ?? state.facilityTick) < work.readingUpgradeWork.readyAtTick)) return false;
-  const choices = diagnosticProcessingChoices(state, operation, context);
+  const choices = diagnosticProcessingChoices(state, operation, context, true);
   if (work.resource && (isDiagnosticResourceWaitingForTraining(state, work.resource) || !choices.some((choice) => sameDiagnosticChoice(choice, work.resource!)))) work.resource = null;
   const clinical = getClinicalResourceReservations(state, context);
   const departures = work.kind === "interpretation" ? getQueuedEmployeeTrainingDepartures(state, context, state.facilityTick, new Set(), true) : [];
@@ -890,10 +903,11 @@ function tryReserve(
   context: DomainContext,
   movementStatus: "walking_to_service" | "walking_between_phases" = "walking_to_service",
 ): boolean {
+  const acceptedAt = serviceAcceptedAt(state, operation);
   if (operation.diagnosticPhaseWork || isPeriopBedPhase(operation, line)) {
     return tryReserveInRooms(state, operation, line, context, movementStatus);
   }
-  if (operation.diagnosticPhysicalWork && !diagnosticPhysicalChoiceCompatible(state, operation, context)) {
+  if (operation.diagnosticPhysicalWork && !canReserveDiagnosticPhysicalChoice(state, operation, context, acceptedAt)) {
     operation.diagnosticPhysicalWork.phaseBindings[operation.phaseIndex]!.resource = null;
   }
   const preferred = operation.diagnosticPhysicalWork?.phaseBindings[operation.phaseIndex]?.resource;
@@ -937,7 +951,8 @@ function tryReserve(
       const phase = phaseForEmployee(reservationPhases, role) ?? reservationPhases.find(phase => phase.providerRoleDefinitionIds?.includes(role))!;
       const room = rooms.find(room => room.roomDefinitionId === phase.roomDefinitionId);
       return !state.employees.some(employee => employee.staffRoleDefinitionId === role && employee.homeRoomInstanceId === room?.id &&
-        !employee.facilityTask && !isEmployeeAwayForTraining(employee) && !usedEmployees.has(employee.id) && !clinical.employeeIds.has(employee.id));
+        employeeCanAcceptWork(state, employee, context, acceptedAt) && !employee.facilityTask && !isEmployeeAwayForTraining(employee) &&
+        !usedEmployees.has(employee.id) && !clinical.employeeIds.has(employee.id));
     }).length;
     return { rooms, homeShortage, distance };
   }).sort((a, b) => (isAppAppointment(operation) ? Number(b.rooms[0]?.id === operation.clinicVisit?.requestedRoomInstanceId) - Number(a.rooms[0]?.id === operation.clinicVisit?.requestedRoomInstanceId) : 0) || a.homeShortage - b.homeShortage || a.distance - b.distance ||
@@ -954,7 +969,8 @@ function tryReserveInRooms(
   dispatchRooms?: GameState["rooms"],
 ): boolean {
   if (operation.diagnosticPhaseWork) return tryReserveDiagnosticProcessing(state, operation, line, context);
-  if (operation.diagnosticPhysicalWork && !diagnosticPhysicalChoiceCompatible(state, operation, context)) {
+  const acceptedAt = serviceAcceptedAt(state, operation);
+  if (operation.diagnosticPhysicalWork && !canReserveDiagnosticPhysicalChoice(state, operation, context, acceptedAt)) {
     operation.diagnosticPhysicalWork.phaseBindings[operation.phaseIndex]!.resource = null;
   }
   const amenityKind = operation.actorKind === "encounter" ? "encounter" : "service_visitor";
@@ -1020,13 +1036,14 @@ function tryReserveInRooms(
     const employeePhase = phaseForEmployee(reservationPhases, roleId)!;
     const targetRoom = rooms.find(room => room?.roomDefinitionId === employeePhase.roomDefinitionId)!;
     const available = state.employees
-      .filter((candidate) => candidate.staffRoleDefinitionId === roleId && !candidate.facilityTask && !isEmployeeAwayForTraining(candidate) && !clinical.employeeIds.has(candidate.id) && !usedEmployees.has(candidate.id) && !selectedEmployees.includes(candidate.id) &&
+      .filter((candidate) => candidate.staffRoleDefinitionId === roleId && employeeCanAcceptWork(state, candidate, context, acceptedAt) && !candidate.facilityTask && !isEmployeeAwayForTraining(candidate) && !clinical.employeeIds.has(candidate.id) && !usedEmployees.has(candidate.id) && !selectedEmployees.includes(candidate.id) &&
         (operation.diagnosticPhysicalWork ? isEmployeeAssignedToOperationalRoom(state, candidate.id, context) : isServiceEmployeeOperational(state, candidate.id, roleId, context)))
       .filter(employee => preferred || employee.homeRoomInstanceId === targetRoom.id || roleId === "staff.periop_nurse" ||
         !hasQueuedHomeRoomWork(state, employee, operation.id))
       .map(employee => ({ employee, path: employeePath(employee, targetRoom) }))
       .filter(plan => roleId === "staff.periop_nurse" || plan.path.length > 0)
-      .sort((a, b) => (roleId === "staff.periop_nurse" ? 0 : compareStaffHomePreference(a.employee, b.employee, targetRoom.id) || a.path.length - b.path.length) || a.employee.id.localeCompare(b.employee.id));
+      .sort((a, b) => compareStaffExitPriority(a.employee, b.employee) ||
+        (roleId === "staff.periop_nurse" ? 0 : compareStaffHomePreference(a.employee, b.employee, targetRoom.id) || a.path.length - b.path.length) || a.employee.id.localeCompare(b.employee.id));
     const scoped = available.filter(plan => !preferred || preferred.employeeIds.includes(plan.employee.id));
     // Anonymous legacy reservations reserve a quantity, not the first ranked
     // home employee. Keep enough staff unused while taking the best spare.
@@ -1072,6 +1089,7 @@ function tryReserveInRooms(
     const specialistPriority = providerPhase.providerRoleDefinitionIds?.some(isProceduralSpecialistRole);
     const candidates = state.employees
       .filter((candidate) => providerPhase.providerRoleDefinitionIds?.includes(candidate.staffRoleDefinitionId) &&
+        employeeCanAcceptWork(state, candidate, context, acceptedAt) &&
         (specialistPriority || !preferred || preferred.provider?.kind === "employee" && preferred.provider.employeeId === candidate.id) &&
         !isEmployeeAwayForTraining(candidate) && !trainingDepartures.has(candidate.id) && !selectedEmployees.includes(candidate.id) &&
         (specialistPriority || operation.diagnosticPhysicalWork || candidate.staffRoleDefinitionId === "staff.app" ? isEmployeeAssignedToOperationalRoom(state, candidate.id, context) : isEmployeeOperational(state, candidate.id, context)))
@@ -1080,7 +1098,8 @@ function tryReserveInRooms(
         ? operation.clinicVisit?.requestedRoomInstanceId : providerRoom.id) || !hasQueuedHomeRoomWork(state, employee, operation.id))
       .map((employee) => ({ employee, path: staffPath(employee.location, providerRoom, "provider", providerTarget) }))
       .filter((candidate) => candidate.path.length > 0)
-      .sort((a, b) => compareStaffHomePreference(a.employee, b.employee, providerRoom.id) || a.path.length - b.path.length || a.employee.id.localeCompare(b.employee.id));
+      .sort((a, b) => compareStaffExitPriority(a.employee, b.employee) || compareStaffHomePreference(a.employee, b.employee, providerRoom.id) ||
+        a.path.length - b.path.length || a.employee.id.localeCompare(b.employee.id));
     providerEmployeePlan = candidates.find(({ employee }) => !employee.facilityTask && !clinical.employeeIds.has(employee.id) && !usedEmployees.has(employee.id)) ?? null;
     if (providerEmployeePlan) provider = { kind: "employee", employeeId: providerEmployeePlan.employee.id };
     else if (specialistPriority && candidates.some(({ employee }) => getProceduralSpecialistReadyAt(state, employee, context) <= state.facilityTick + PROCEDURAL_SPECIALIST_SHORT_WAIT_MINUTES)) return false;
@@ -1688,6 +1707,12 @@ function preemptEmployeeShopping(state: GameState, employeeId: string): void {
 }
 
 function releaseResources(state: GameState, operation: ServiceOperationState): void {
+  wakeEmployeeExitsForWork(state, operation.id);
+  if (operation.actorKind === "encounter") wakeEmployeeExitsForWork(state, operation.actorId);
+  if (operation.diagnosticPhaseWork) wakeEmployeeExitsForWork(state, operation.diagnosticPhaseWork.encounterId);
+  if (operation.consultEncounterId) wakeEmployeeExitsForWork(state, operation.consultEncounterId);
+  for (const id of operation.reservedEmployeeIds) wakeEmployeeExit(state, id);
+  if (operation.providerReservation?.kind === "employee") wakeEmployeeExit(state, operation.providerReservation.employeeId);
   for (const employee of state.employees) {
     if (employee.facilityTask?.kind === "perform_service" && employee.facilityTask.targetId === operation.id) employee.facilityTask = null;
   }
@@ -2014,6 +2039,27 @@ function credit(state: GameState, operation: ServiceOperationState, context: Dom
   if (operation.incomeLineId === "income.image_read") recordRadiologistReadCompletion(state, "in_house", amount, context);
 }
 
+function diagnosticMinutesToEnd(state: GameState, operation: ServiceOperationState): number {
+  return Math.max(0, operation.phaseEndsAtFacilityTick! - Math.max(state.facilityTick, operation.phaseStartedAtFacilityTick ?? 0));
+}
+
+/** A draining segment exposes its elapsed work using the existing phase clocks. */
+function observeDiagnosticDrain(state: GameState, operation: ServiceOperationState): void {
+  if (operation.status !== "in_service" || operation.phaseEndsAtFacilityTick === null || operation.phaseStartedAtFacilityTick === null) return;
+  const processing = operation.diagnosticPhaseWork;
+  const physical = operation.diagnosticPhysicalWork;
+  const remaining = processing?.remainingMinutes ?? physical?.remainingPhaseMinutes;
+  if (remaining === null || remaining === undefined) return;
+  const segment = operation.phaseEndsAtFacilityTick - operation.phaseStartedAtFacilityTick;
+  const provider = operation.providerReservation;
+  if (remaining >= segment - Math.abs(operation.phaseEndsAtFacilityTick) * Number.EPSILON * 2 &&
+      !(provider?.kind === "employee" && employeeHasPendingExit(state, provider.employeeId)) &&
+      !operation.reservedEmployeeIds.some(id => employeeHasPendingExit(state, id))) return;
+  const left = Math.min(remaining, diagnosticMinutesToEnd(state, operation));
+  if (processing) processing.remainingMinutes = left;
+  else if (physical) physical.remainingPhaseMinutes = left;
+}
+
 function beginPhase(state: GameState, operation: ServiceOperationState, line: ServiceIncomeLine, readingStart?: number): void {
   const phase = operationPhases(operation, line)[operation.phaseIndex]!;
   const reading = operation.diagnosticPhaseWork?.readingUpgradeWork;
@@ -2051,6 +2097,8 @@ function releaseCompletedPhase(
   context: DomainContext,
   retainCompletedRoom = false,
 ): void {
+  wakeEmployeeExitsForWork(state, operation.id);
+  if (operation.actorKind === "encounter") wakeEmployeeExitsForWork(state, operation.actorId);
   const phases = operationPhases(operation, line);
   const completedPhase = phases[operation.phaseIndex]!;
   completeServiceOperationRecoveryExperience(state, operation);
@@ -2098,10 +2146,12 @@ function releaseCompletedPhase(
       employee.facilityTask = null;
     }
     operation.reservedEmployeeIds = operation.reservedEmployeeIds.filter((id) => id !== employeeId);
+    wakeEmployeeExit(state, employeeId);
   }
   if (completedPhase.providerRoleDefinitionIds?.length || completedPhase.founderEligible) {
     if (operation.providerReservation?.kind === "employee") {
       const providerId = operation.providerReservation.employeeId;
+      wakeEmployeeExit(state, providerId);
       const employee = state.employees.find((candidate) => candidate.id === providerId);
       if (employee?.facilityTask?.kind === "perform_service" && employee.facilityTask.targetId === operation.id) employee.facilityTask = null;
     } else if (state.environment.founderActivity?.kind === "perform_service" && state.environment.founderActivity.targetId === operation.id) {
@@ -2446,7 +2496,7 @@ export function startEncounterProcedureOperation(state: GameState, encounter: En
   if (["income.wound_care", "income.ostomy_support"].includes(lineId)) return false; // Unscored scheduled clinic visits only.
   if (encounter.pediatricFamilyId || encounter.frozenCase.pediatricProfile) return false;
   const line = getServiceIncomeLine(lineId);
-  if (!line?.operation || !installedAndOperational(state, line, context) || encounterHasActiveServiceOperation(state, encounter.id)) return false;
+  if (!line?.operation || !installedAndOperational(state, line, context, encounter.waiting.arrivedAtTick) || encounterHasActiveServiceOperation(state, encounter.id)) return false;
   const operation = createOperation(state, line, "encounter", encounter.id, encounter, context);
   if (!operation) return false;
   encounter.patientMovement = null;
@@ -2729,6 +2779,7 @@ function advanceDiagnosticReading(state: GameState, context: DomainContext): voi
       queueDiagnosticProcessing(state, operation);
     }
     if (operation.status === "walking_to_service" && resourcesArrived(state, operation, line, context)) beginPhase(state, operation, line);
+    observeDiagnosticDrain(state, operation);
   }
   const due = reads.filter((operation) => operation.status === "in_service" && operation.phaseEndsAtFacilityTick !== null && operation.phaseEndsAtFacilityTick <= state.facilityTick)
     .sort((a, b) => a.phaseEndsAtFacilityTick! - b.phaseEndsAtFacilityTick! || readingOrder(a, b));
@@ -2799,6 +2850,7 @@ export function advanceServiceOperations(
           !validateReservedResources(state, operation, context))) queueDiagnosticProcessing(state, operation);
       if (operation.status === "waiting_for_resources") tryReserveDiagnosticProcessing(state, operation, line, context);
       else if (operation.status === "walking_to_service" && resourcesArrived(state, operation, line, context)) beginPhase(state, operation, line);
+      observeDiagnosticDrain(state, operation);
       if (operation.status === "in_service" && operation.phaseEndsAtFacilityTick !== null && state.facilityTick >= operation.phaseEndsAtFacilityTick) moveToNextPhase(state, operation, line, context);
       continue;
     }
@@ -2859,6 +2911,7 @@ export function advanceServiceOperations(
       advanceActorMovement(state, operation, context);
       releaseClearedTransitionRooms(state, operation, context);
       if (operation.diagnosticTiming.resultReady.reachedAtTick !== null && operation.diagnosticTiming.careComplete.reachedAtTick !== null) {
+        wakeEmployeeExitsForWork(state, operation.id);
         operation.completedAtFacilityTick = state.facilityTick;
         applyExecutiveComfort(state, operation);
         operation.resourceWaitReason = null;
@@ -3057,6 +3110,7 @@ export function advanceServiceOperations(
       operation.phaseEndsAtFacilityTick += 1;
       continue;
     }
+    if (operation.diagnosticPhysicalWork) observeDiagnosticDrain(state, operation);
     if (operation.status === "in_service" && operation.phaseEndsAtFacilityTick !== null && state.facilityTick >= operation.phaseEndsAtFacilityTick) {
       const attention = getCurrentPeriopNurseAttention(operation);
       if (attention && attention.completedAtFacilityTick === null) continue;

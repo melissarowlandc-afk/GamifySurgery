@@ -3948,6 +3948,39 @@ textarea {
   text-align: center;
 }
 
+.staff-pay-details {
+  display: grid;
+  justify-items: start;
+  gap: 0.3rem;
+  color: var(--ink);
+}
+
+.staff-pay-details p {
+  margin: 0;
+}
+
+.staff-welfare-badge {
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--ink);
+  background: var(--paper-raised);
+}
+
+.staff-pay-catch-up {
+  min-height: 2rem;
+  padding: 0.3rem 0.5rem;
+  border: 2px solid var(--ink);
+  background: var(--paper-raised);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mobile-employee .staff-pay-catch-up {
+  min-height: 44px;
+}
+
 .staff-card-actions {
   display: flex;
   padding-top: 0.35rem;

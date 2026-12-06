@@ -51,7 +51,9 @@ function expectCareResumes(fixture: SharedSpaceFixture, result: ReturnType<typeo
   const evidence = JSON.stringify({ ...result.summary, waiting: getPeriopNurseAttentionQueue(result.state).map(({ operation }) => operation.id) });
   expect(result.summary.completed, `B-013: every ready patient, including the blocked FIFO head, must receive all accepted care. ${evidence}`).toEqual(expect.arrayContaining(fixture.patientIds));
   expect(result.summary.procedures.length, evidence).toBeGreaterThan(0);
-  expect(result.summary.assignmentOrder, "Preserve ready-time/creation-time/stable-ID priority").toEqual(fixture.patientIds);
+  // Morale/pay design 174–176 permits an unreachable older bed to wait. The
+  // monitor checks priority among assignable beds at each actual assignment.
+  expect([...result.summary.assignmentOrder].sort(), "Each accepted bed is assigned exactly once").toEqual([...fixture.patientIds].sort());
   expect(result.summary.violations, evidence).toEqual([]);
   for (const row of fixture.initialTasks) {
     const op = result.state.serviceOperations.find(candidate => candidate.id === row.id)!;

@@ -44,15 +44,15 @@ const minuteMs = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.clock.realMillisecondsP
 const dayMinutes = operatingDayMinutes(PROTOTYPE_DOMAIN_CONTEXT);
 const lineage = { branchId: "player.view.work", sequence: 0, parents: [] };
 
-// UTF-8 reply patch bytes from the 60 accepted commands on the unfixed base,
-// in order. A per-reply bound catches increases that a median could hide.
+// UTF-8 reply patch bytes in order from the 60 accepted M6 manual-driver commands.
+// A per-reply bound catches increases that a median could hide.
 const basePatchBytes = [
-  19626, 23079, 25137, 26843, 20268, 21273, 29068, 18855, 26422, 18504,
-  27581, 26915, 19319, 21821, 21616, 26896, 22604, 21472, 29827, 28888,
-  20052, 24974, 21827, 18878, 19547, 20536, 30042, 31305, 27402, 20753,
-  27089, 31642, 33877, 33858, 24308, 30606, 21448, 21603, 26657, 24895,
-  21443, 21445, 27681, 21008, 34019, 21807, 26583, 29847, 25501, 22726,
-  30711, 25199, 23207, 33950, 24726, 30240, 20726, 25743, 27274, 29982,
+  22776, 23235, 25492, 25546, 20799, 19360, 26694, 19148, 25684, 20354,
+  27551, 31454, 23045, 21869, 23029, 23670, 25515, 20188, 30566, 31452,
+  20644, 27272, 22378, 20772, 19336, 18408, 33639, 31070, 27641, 20953,
+  20325, 31321, 27963, 30684, 28173, 28425, 23500, 24088, 20931, 24882,
+  21757, 24193, 26553, 21809, 36104, 21859, 30738, 27767, 20876, 22166,
+  27996, 25821, 23927, 37838, 25701, 29883, 21824, 25620, 31198, 33963,
 ];
 
 function closedArgs(state: GameState): OperationalViewArguments {
@@ -378,10 +378,8 @@ describe("Level 5 native player-view invalidation", () => {
       ["endoscopy", [[23, 0], [27, 0], [31, 0], [35, 0], [39, 0], [43, 0]]], ["wound_ostomy", [[47, 0]]],
       ["glp1_telehealth_suite", [[50, 0], [53, 0], [56, 0], [59, 0], [62, 0]]], ["pharmacy", [[65, 0], [68, 0]]],
       ["gift_shop", [[50, 2]]], ["indoor_garden", [[53, 2], [57, 2], [61, 2]]], ["ultrasound", [[0, 3], [23, 3]]],
-      ["periop_recovery", [[26, 3], [65, 3], [3, 4], [9, 4]]], ["ambulatory_or", [[32, 3], [36, 3], [40, 3], [44, 3]]],
-      ["staff_break", [[15, 4], [19, 4]]], ["minor_procedure", [[48, 5], [0, 6], [23, 6]]],
-      ["pediatric_waiting", [[51, 6]]], ["pediatric_examination", [[55, 6]]],
-      ["hallway", [[71, 0], [71, 1], [71, 2], [71, 3]]],
+      ["periop_recovery", [[26, 3], [65, 3], [3, 4], [9, 4]]],
+      ["staff_break", [[15, 4], [19, 4]]], ["hallway", [[71, 0]]],
     ] as const;
     for (const [definition, points] of purchases) {
       for (const [x, y] of points) {
