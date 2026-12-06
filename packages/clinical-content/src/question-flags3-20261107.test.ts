@@ -1,4 +1,4 @@
-import { historicalSourceScope } from "../../../tests/fixtures/protected-source-history";
+import { historicalSourceScope, levelFiveBoundSourceSha256 } from "../../../tests/fixtures/protected-source-history";
 import { readProtectedSources, sourceSha256 } from "../../../tests/fixtures/protected-source-manifest";
 import {beforeFlags3AcceptanceRelease,beforeFlags3AcceptanceManifest,beforeFlags3AcceptanceTimings,beforeFlags3AcceptanceSource} from "./question-flags3-acceptance-test-support";
 import {createHash} from "node:crypto";
@@ -141,6 +141,8 @@ describe("flags3 exact owner-flag candidates and retained live source",()=>{
        path === "packages/game-domain/src/room-capacity.ts" ||
        path === "packages/game-domain/src/room-upkeep-outages.ts") {
     expect(sourceSha256(readFileSync(url)), path).toBe(releasePins.get(path)?.sha256);
+   } else if (path === "packages/game-domain/src/room-upgrades.ts") {
+    expect(sourceSha256(readFileSync(url)), path).toBe(levelFiveBoundSourceSha256(path));
    } else {
     expect(createHash("sha256").update(beforeFlags3AcceptanceSource(path, readFileSync(url, "utf8"))).digest("hex"), path).toBe(sha);
    }

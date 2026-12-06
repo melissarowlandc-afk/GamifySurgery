@@ -33,6 +33,17 @@ function verifySeal(seal: Seal): Buffer {
   return bytes;
 }
 
+export function levelFiveBoundSourceSha256(path: string): string {
+  const bindingPath = "tools/qa/level-five-integration-results-20261012.json";
+  const pin = (sources ??= readProtectedSources()).get(bindingPath);
+  assert(pin?.sha256, `${bindingPath} missing live protected source pin`);
+  const bytes = verifySeal({ path: bindingPath, sha256: pin.sha256 });
+  const binding = JSON.parse(bytes.toString("utf8")) as { inputs: Record<string, string> };
+  const digest = binding.inputs[path];
+  assert(digest && /^[a-f0-9]{64}$/.test(digest), `${path} missing Level 5 input digest`);
+  return digest;
+}
+
 /** Resolve the original ledger's ordered scope against its independently sealed capture. */
 export function historicalSourceScope(name: string): VerifiedScope {
   const cached = scopes.get(name);

@@ -64,7 +64,15 @@ import {
 } from "./employee-discussions";
 import { materializePatientName } from "./patientText";
 import { getEmployeeRoleTrainingPercent, getEmployeeTrainingMoney } from "./employee-training-effects";
-import { bindRoomUpgradeRevenueQuote, cloneRoomUpgradeRevenueQuote, createRoomUpgradeRevenueQuote, getRoomUpgradeQuotedFee } from "./room-upgrades";
+import {
+  bindRoomUpgradeRevenueQuote,
+  calculateRoomResaleValue,
+  cloneRoomUpgradeRevenueQuote,
+  createRoomUpgradeRevenueQuote,
+  getRelease66RoomUpgradeInvestment,
+  getRoomUpgradeInvestment,
+  getRoomUpgradeQuotedFee,
+} from "./room-upgrades";
 import { cloneRoomUpgradeRecoveryQuote, completeExaminationRoomExperience, completeWaitingRoomExperience, createRoomUpgradeRecoveryQuote, getPhysicallyAttendedCareRoom, observeWaitingRoomExperience } from "./room-upgrade-experience";
 import { createEmployeeRoomUpgradeSupportWork, getBestOperationalCoffeeUpgradeMorale } from "./room-upgrade-support";
 import {
@@ -9252,14 +9260,7 @@ function reduceSellRoom(
       );
     }
   }
-  const upgradeInvestment = definition.upgradeCosts
-    .slice(0, Math.max(0, room.upgradeLevel - 1))
-    .reduce((total, cost) => total + cost, 0);
-  const refund = Math.floor(
-    ((definition.constructionCost + upgradeInvestment) *
-      facility.roomResalePercent) /
-      100,
-  );
+  const refund = calculateRoomResaleValue(room, definition, facility.roomResalePercent);
   const next = cloneCommandState(state);
   const pediatricSalePlans = planPediatricRoomSale(next, context, room.id);
   if (room.roomDefinitionId === "room.gift_shop") cancelRetailOperationsForRoom(next, room.id, "The Gift Shop was sold before the trip finished.", context);
@@ -9536,6 +9537,12 @@ function reduceUpgradeRoom(
   const next = cloneCommandState(state);
   const nextRoom = next.rooms.find((candidate) => candidate.id === room.id)!;
   nextRoom.upgradeLevel = (nextRoom.upgradeLevel + 1) as PlacedRoom["upgradeLevel"];
+  const upgradeInvestment = getRoomUpgradeInvestment(room, definition) + upgradeCost;
+  if (upgradeInvestment === getRelease66RoomUpgradeInvestment(definition, nextRoom.upgradeLevel)) {
+    delete nextRoom.upgradeInvestment;
+  } else {
+    nextRoom.upgradeInvestment = upgradeInvestment;
+  }
   adjustCash(next, -upgradeCost);
   const renderedSuccess = renderPrototypeAlert(
     "alert.success.room-upgraded",

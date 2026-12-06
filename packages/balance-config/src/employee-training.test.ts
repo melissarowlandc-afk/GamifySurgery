@@ -5,15 +5,15 @@ import { EMPLOYEE_TRAINING_PLACES, EMPLOYEE_TRAINING_ROLES, EMPLOYEE_TRAINING_SE
 describe("approved employee training catalog", () => {
   it("retains every approved fixed per-transition price, independent of salaries", () => {
     const approved = {
-      receptionist: [75, 150, 270, 420], imaging_technician: [75, 150, 270, 420],
-      periop_nurse: [125, 250, 450, 700], endoscopy_nurse: [125, 250, 450, 700],
-      endoscopist: [225, 450, 810, 1260], phlebotomist: [100, 200, 360, 560],
-      evs_worker: [75, 150, 270, 420], glp1_np: [150, 300, 540, 840],
-      laboratory_technician: [125, 250, 450, 700], surgeon: [350, 700, 1260, 1960],
-      or_nurse: [175, 350, 630, 980], pharmacist: [150, 300, 540, 840],
-      repair_person: [100, 200, 360, 560], radiologist: [75, 150, 270, 420],
-      app: [150, 300, 540, 840],
-      executive: [100, 200, 360, 560],
+      receptionist: [75, 150, 810, 2100], imaging_technician: [75, 150, 810, 2100],
+      periop_nurse: [125, 250, 1350, 3500], endoscopy_nurse: [125, 250, 1350, 3500],
+      endoscopist: [225, 450, 2430, 6300], phlebotomist: [100, 200, 1080, 2800],
+      evs_worker: [75, 150, 810, 2100], glp1_np: [150, 300, 1620, 4200],
+      laboratory_technician: [125, 250, 1350, 3500], surgeon: [350, 700, 3780, 9800],
+      or_nurse: [175, 350, 1890, 4900], pharmacist: [150, 300, 1620, 4200],
+      repair_person: [100, 200, 1080, 2800], radiologist: [75, 150, 810, 2100],
+      app: [150, 300, 1620, 4200],
+      executive: [100, 200, 1080, 2800],
     };
     expect(EMPLOYEE_TRAINING_ROLES).toHaveLength(16);
     for (const [role, prices] of Object.entries(approved)) {

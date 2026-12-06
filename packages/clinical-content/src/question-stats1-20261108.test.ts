@@ -1,4 +1,4 @@
-import { historicalSourceScope } from "../../../tests/fixtures/protected-source-history";
+import { historicalSourceScope, levelFiveBoundSourceSha256 } from "../../../tests/fixtures/protected-source-history";
 import { readProtectedSources, sourceSha256 } from "../../../tests/fixtures/protected-source-manifest";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -197,6 +197,8 @@ describe("stats1 short single-skill candidates without live acceptance",()=>{
        p === "packages/game-domain/src/room-capacity.ts" ||
        p === "packages/game-domain/src/room-upkeep-outages.ts") {
     expect(sourceSha256(readFileSync(url)), p).toBe(releasePins.get(p)?.sha256);
+   } else if (p === "packages/game-domain/src/room-upgrades.ts") {
+    expect(sourceSha256(readFileSync(url)), p).toBe(levelFiveBoundSourceSha256(p));
    } else {
     expect(createHash("sha256").update(beforeStats1Source(p, readFileSync(url, "utf8"))).digest("hex"), p).toBe(h);
    }

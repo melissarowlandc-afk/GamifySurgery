@@ -17,37 +17,37 @@ import {
 } from "./room-upgrades";
 
 const approvedPrices: Readonly<Record<string, readonly number[]>> = {
-  "room.examination": [90, 140, 250, 420],
-  "room.waiting": [110, 170, 300, 505],
-  "room.bathroom": [70, 110, 205, 350],
-  "room.minor_procedure": [220, 330, 575, 950],
-  "room.ultrasound": [240, 360, 630, 1000],
-  "room.xray": [190, 280, 480, 785],
-  "room.ct": [400, 600, 1055, 1680],
-  "room.phlebotomy": [140, 210, 365, 580],
-  "room.evs_closet": [120, 180, 310, 505],
-  "room.endoscopy": [365, 545, 960, 1525],
-  "room.periop_recovery": [225, 340, 595, 945],
-  "room.training": [165, 245, 430, 685],
-  "room.coffee_kiosk": [125, 190, 330, 525],
-  "room.glp1_telehealth_suite": [300, 450, 790, 1260],
-  "room.ambulatory_or": [600, 900, 1585, 2520],
-  "room.laboratory": [450, 675, 1190, 1890],
-  "room.pharmacy": [300, 450, 790, 1260],
-  "room.maintenance_workshop": [200, 300, 530, 840],
-  "room.staff_break": [225, 340, 595, 945],
-  "room.surgeon_office": [175, 265, 460, 735],
-  "room.vending": [115, 170, 300, 475],
-  "room.reading": [450, 675, 1190, 1890],
-  "room.mri": [600, 900, 1560, 2520],
-  "room.pediatric_waiting": [150, 225, 390, 630],
-  "room.pediatric_examination": [150, 225, 390, 630],
-  "room.wound_ostomy": [250, 375, 660, 1050],
-  "room.founder_office": [300, 500, 900, 1400],
-  "room.executive_office": [500, 750, 1320, 2100],
-  "room.gift_shop": [200, 300, 540, 840],
-  "room.indoor_garden": [200, 300, 540, 840],
-  "room.staff_gym": [250, 375, 660, 1050],
+  "room.examination": [90, 140, 750, 2100],
+  "room.waiting": [110, 170, 900, 2525],
+  "room.bathroom": [70, 110, 615, 1750],
+  "room.minor_procedure": [220, 330, 1725, 4750],
+  "room.ultrasound": [240, 360, 1890, 5000],
+  "room.xray": [190, 280, 1440, 3925],
+  "room.ct": [400, 600, 3165, 8400],
+  "room.phlebotomy": [140, 210, 1095, 2900],
+  "room.evs_closet": [120, 180, 930, 2525],
+  "room.endoscopy": [365, 545, 2880, 7625],
+  "room.periop_recovery": [225, 340, 1785, 4725],
+  "room.training": [165, 245, 1290, 3425],
+  "room.coffee_kiosk": [125, 190, 990, 2625],
+  "room.glp1_telehealth_suite": [300, 450, 2370, 6300],
+  "room.ambulatory_or": [600, 900, 4755, 12600],
+  "room.laboratory": [450, 675, 3570, 9450],
+  "room.pharmacy": [300, 450, 2370, 6300],
+  "room.maintenance_workshop": [200, 300, 1590, 4200],
+  "room.staff_break": [225, 340, 1785, 4725],
+  "room.surgeon_office": [175, 265, 1380, 3675],
+  "room.vending": [115, 170, 900, 2375],
+  "room.reading": [450, 675, 3570, 9450],
+  "room.mri": [600, 900, 4680, 12600],
+  "room.pediatric_waiting": [150, 225, 1170, 3150],
+  "room.pediatric_examination": [150, 225, 1170, 3150],
+  "room.wound_ostomy": [250, 375, 1980, 5250],
+  "room.founder_office": [300, 500, 2700, 7000],
+  "room.executive_office": [500, 750, 3960, 10500],
+  "room.gift_shop": [200, 300, 1620, 4200],
+  "room.indoor_garden": [200, 300, 1620, 4200],
+  "room.staff_gym": [250, 375, 1980, 5250],
 };
 
 describe("approved room-upgrade catalog", () => {
@@ -104,7 +104,7 @@ describe("approved room-upgrade catalog", () => {
   it("preserves historical Imaging Control investment without offering it new purchases or bonuses", () => {
     const legacy = PROTOTYPE_BALANCE_RELEASE.facility.roomDefinitions.find((room) => room.id === "room.imaging_control")!;
     expect(legacy.maximumUpgradeLevel).toBe(5);
-    expect(legacy.upgradeCosts).toEqual([90, 140, 210, 300]);
+    expect(legacy.upgradeCosts).toEqual([90, 140, 630, 1500]);
     expect(getRoomUpgradeDefinition(legacy.id)).toMatchObject({ status: "retired", effectKind: "none", upgradeCosts: [] });
     expect(getRoomUpgradeLevelBenefit(legacy.id, 5)?.totalDescription).toBe("No upgrades");
   });

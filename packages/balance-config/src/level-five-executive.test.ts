@@ -12,7 +12,7 @@ describe("M4 approved Executive contracts", () => {
       baseMorale: 75, moralePerSalaryStep: 5, maximumEmployees: 1, workloadLimitContribution: 0,
       requiredRoomDefinitionIds: ["room.executive_office"], capabilityIds: [] });
     expect(PROTOTYPE_BALANCE_RELEASE.facility.maximumPlayableLevel).toBe(5);
-    expect([2, 3, 4, 5].map(level => getEmployeeTrainingCost(role.id, level))).toEqual([100, 200, 360, 560]);
+    expect([2, 3, 4, 5].map(level => getEmployeeTrainingCost(role.id, level))).toEqual([100, 200, 1080, 2800]);
   });
   it("uses every mild tier once and ceils the office/independent paperwork quotes once", () => {
     expect([1, 2, 3, 4, 5].map(getExecutiveTrainingEffects)).toEqual([1, 1.25, 1.5, 1.75, 2].map(m => ({

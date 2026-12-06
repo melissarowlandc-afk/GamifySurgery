@@ -28,12 +28,12 @@ describe("future late-tier purchase costs with legacy ownership", () => {
     let state = trainingFixture();
     const employee = addTrainingEmployee(state, "late.future"); employee.trainingLevel = 4;
     const quote = getEmployeeTrainingQuote(state, employee.id);
-    expect(quote).toMatchObject({ targetLevel: 5, cost: 420, canTrain: true });
+    expect(quote).toMatchObject({ targetLevel: 5, cost: 2100, canTrain: true });
     const cash = state.cashCents;
     const command = { type: "TRAIN_EMPLOYEE", employeeId: employee.id, operationId: "late.future.pay" } as const;
     state = gameReducer(state, command);
-    expect(state.cashCents).toBe(cash - 42000);
-    expect(state.employees.find(e => e.id === employee.id)!.training?.paidAmount).toBe(420);
+    expect(state.cashCents).toBe(cash - 210000);
+    expect(state.employees.find(e => e.id === employee.id)!.training?.paidAmount).toBe(2100);
     expect(gameReducer(state, command).cashCents).toBe(state.cashCents);
   });
 

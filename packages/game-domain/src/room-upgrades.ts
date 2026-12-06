@@ -1,7 +1,26 @@
-import { getCurrentRoomUpgradeDefinition, getRoomUpgradeRevenueMultiplier } from "@gamify-surgery/balance-config";
-import type { GameState, RoomUpgradeLevel, RoomUpgradeRevenueQuote, ServiceOperationState } from "./types";
+import {
+  getCurrentRoomUpgradeDefinition,
+  getRelease66RoomUpgradeCosts,
+  getRoomUpgradeRevenueMultiplier,
+  type RoomDefinition,
+} from "@gamify-surgery/balance-config";
+import type { GameState, PlacedRoom, RoomUpgradeLevel, RoomUpgradeRevenueQuote, ServiceOperationState } from "./types";
 
 const money = (amount: number): number => Math.round(amount * 100) / 100;
+
+export function getRelease66RoomUpgradeInvestment(definition: RoomDefinition, level: RoomUpgradeLevel): number {
+  const prices = getRelease66RoomUpgradeCosts(definition.id) ?? definition.upgradeCosts;
+  return prices.slice(0, Math.max(0, level - 1)).reduce((total, price) => total + price, 0);
+}
+
+export function getRoomUpgradeInvestment(room: PlacedRoom, definition: RoomDefinition): number {
+  return room.upgradeInvestment ?? getRelease66RoomUpgradeInvestment(definition, room.upgradeLevel);
+}
+
+export function calculateRoomResaleValue(room: PlacedRoom, definition: RoomDefinition, resalePercent: number): number {
+  const investment = definition.constructionCost + getRoomUpgradeInvestment(room, definition);
+  return Math.floor((investment * resalePercent) / 100);
+}
 
 /** Snapshot installed alternatives at acceptance; future copies cannot backdate a bonus. */
 export function createRoomUpgradeRevenueQuote(

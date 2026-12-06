@@ -162,7 +162,7 @@ describe("M4 daily Executive lifecycle", () => {
       for (let i = 0; state.employees.find(employee => employee.id === id)!.training && i < 120; i++) state = tick(state);
       const before = state.cashCents;
       state = apply(state, { type: "TRAIN_EMPLOYEE", employeeId: id });
-      expect(state.cashCents).toBe(before - [10000, 20000, 36000, 56000][level - 2]!);
+      expect(state.cashCents).toBe(before - [10000, 20000, 108000, 280000][level - 2]!);
       state = reload(state);
       for (let i = 0; i < 160 && state.employees.find(employee => employee.id === id)!.trainingLevel < level; i++) state = tick(state);
       expect(state.employees.find(employee => employee.id === id)!.trainingLevel).toBe(level);

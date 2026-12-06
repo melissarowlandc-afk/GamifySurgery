@@ -1,4 +1,5 @@
 import { FOUNDER_CONSULT_POLICY } from "./founder-consults";
+import { scaleLateTierPrices } from "./upgrade-prices";
 
 export const EMPLOYEE_TRAINING_SESSION_MINUTES = 60;
 export const EMPLOYEE_TRAINING_CAPACITY = 2;
@@ -38,9 +39,10 @@ function role(
   direction: EmployeeTrainingRole["direction"] = "reduces",
   percentPerLevel: 5 | 10 | 25 = 10,
 ): EmployeeTrainingRole {
-  // Editorial future-purchase weights: keep tiers2/3, add20% at4 and40% at5.
-  // Saved paidAmount and achieved training levels remain authoritative.
-  return { staffRoleDefinitionId, metric, levelPrices: [basePrice, basePrice * 2, Math.round(basePrice * 3.6), Math.round(basePrice * 5.6)], percentPerLevel, shortMetric, direction };
+  const levelPrices = scaleLateTierPrices([
+    basePrice, basePrice * 2, Math.round(basePrice * 3.6), Math.round(basePrice * 5.6),
+  ]);
+  return { staffRoleDefinitionId, metric, levelPrices, percentPerLevel, shortMetric, direction };
 }
 
 /** Owner-approved editorial game balance; these are not clinical claims. */

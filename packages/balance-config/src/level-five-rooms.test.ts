@@ -4,11 +4,11 @@ import { APPROVED_LEVEL5_ROOM_NAVIGATION_CONTRACTS, APPROVED_LEVEL5_SUPPORT_NAVI
 import { getRoomUpgradeAmount, getRoomUpgradeCost, getRoomUpgradeDefinition, getRoomUpgradeRevenueMultiplier } from "./room-upgrades";
 
 const expected = [
-  ["room.founder_office", 3, 3, 1580, 1, [300, 500, 900, 1400]],
-  ["room.executive_office", 3, 2, 2640, 1, [500, 750, 1320, 2100]],
-  ["room.gift_shop", 3, 3, 1060, 2, [200, 300, 540, 840]],
-  ["room.indoor_garden", 4, 4, 1060, 4, [200, 300, 540, 840]],
-  ["room.staff_gym", 4, 4, 1320, 1, [250, 375, 660, 1050]],
+  ["room.founder_office", 3, 3, 1580, 1, [300, 500, 2700, 7000]],
+  ["room.executive_office", 3, 2, 2640, 1, [500, 750, 3960, 10500]],
+  ["room.gift_shop", 3, 3, 1060, 2, [200, 300, 1620, 4200]],
+  ["room.indoor_garden", 4, 4, 1060, 4, [200, 300, 1620, 4200]],
+  ["room.staff_gym", 4, 4, 1320, 1, [250, 375, 1980, 5250]],
 ] as const;
 
 describe("M2 Level 5 base catalog", () => {

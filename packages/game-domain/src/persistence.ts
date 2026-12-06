@@ -1645,6 +1645,7 @@ function normalizeRooms(
       candidate.upgradeLevel === 5
         ? candidate.upgradeLevel
         : 1;
+    const upgradeInvestment = candidate.upgradeInvestment;
     const rawMaintenance = isRecord(candidate.maintenance) ? candidate.maintenance : null;
     const maintenance = rawMaintenance &&
       (rawMaintenance.status === "operational" || rawMaintenance.status === "due" || rawMaintenance.status === "out_of_service")
@@ -1675,6 +1676,8 @@ function normalizeRooms(
             : 100,
         ...(maintenance ? { maintenance } : {}),
         ...(upkeepOutage ? { upkeepOutage } : {}),
+        ...(upgradeLevel > 1 && typeof upgradeInvestment === "number" &&
+          Number.isSafeInteger(upgradeInvestment) && upgradeInvestment >= 0 ? { upgradeInvestment } : {}),
       },
     ];
   });

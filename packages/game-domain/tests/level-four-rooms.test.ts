@@ -50,6 +50,9 @@ describe("M3 actual room placement, caps, upgrades and saves", () => {
 
   it("charges all four accepted purchase prices once, accounts for upkeep, reloads and resells their investment", () => {
     let state = built();
+    // The four upgrade ladders now total $36,025, up from $10,705.
+    state.cashCents += 2_532_000;
+    state.cash = state.cashCents / 100;
     const cash = state.cashCents;
     const baselineExpenses = getOperatingExpensePerFacilityHour(state, context);
     let spent = 0;

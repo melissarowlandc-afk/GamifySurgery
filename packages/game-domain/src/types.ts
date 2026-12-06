@@ -1321,6 +1321,8 @@ export interface PlacedRoom {
   orientation: RoomOrientation;
   doorSide: CardinalDirection | null;
   upgradeLevel: RoomUpgradeLevel;
+  /** Actual upgrade payments in dollars when they differ from release-66 prices. */
+  upgradeInvestment?: number;
   /** Version-5 saves always persist this; optional only for legacy fixtures/imports. */
   cleanliness?: number;
   /** Continuous, observed technical outage; never inferred from old downtime. */

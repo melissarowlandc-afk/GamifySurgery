@@ -34,14 +34,14 @@ describe("November11 editorial late-game purchase curves", () => {
       if (getRoomUpgradeDefinition(room.id)?.status !== "current" || old.upgrades.length !== 4) continue;
       const prices = room.upgradeCosts;
       expect(prices, room.id).toEqual([old.upgrades[0], old.upgrades[1],
-        Math.round(old.upgrades[2]! * 1.2 / 5) * 5, Math.round(old.upgrades[3]! * 1.4 / 5) * 5]);
+        Math.round(old.upgrades[2]! * 1.2 / 5) * 5 * 3, Math.round(old.upgrades[3]! * 1.4 / 5) * 5 * 5]);
       expect(prices.every(Number.isSafeInteger), room.id).toBe(true);
       expect(prices.every((price, index) => index === 0 || price > prices[index - 1]!), room.id).toBe(true);
       expect(prices[3]! / old.upgrades[3]!, room.id).toBeGreaterThan(prices[2]! / old.upgrades[2]!);
     }
     for (const staff of EMPLOYEE_TRAINING_ROLES) {
       const old = before.training[staff.staffRoleDefinitionId as keyof typeof before.training];
-      expect(staff.levelPrices, staff.staffRoleDefinitionId).toEqual([old[0], old[1], Math.round(old[2]! * 1.2), Math.round(old[3]! * 1.4)]);
+      expect(staff.levelPrices, staff.staffRoleDefinitionId).toEqual([old[0], old[1], Math.round(old[2]! * 1.2) * 3, Math.round(old[3]! * 1.4) * 5]);
     }
   });
 

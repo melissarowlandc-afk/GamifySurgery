@@ -16,6 +16,7 @@ import type {
 import { pediatricServiceIsUnsupported } from "./pediatric-eligibility";
 import { PROCEDURE_ROOM_CAPABILITIES } from "./procedure-room-capabilities";
 import { getRoomStaffCapacity } from "./room-capacity";
+import { calculateRoomResaleValue } from "./room-upgrades";
 import { getActiveExecutiveTerms } from "./executive-management";
 import { getAverageEffectiveStaffMorale } from "./level-five-support";
 import { MRI_SERVICE_CONTRACTS } from "@gamify-surgery/balance-config";
@@ -1342,14 +1343,7 @@ export function getRoomResaleValue(
   if (!room || !definition) {
     return null;
   }
-  const upgradeInvestment = definition.upgradeCosts
-    .slice(0, Math.max(0, room.upgradeLevel - 1))
-    .reduce((total, cost) => total + cost, 0);
-  return Math.floor(
-    ((definition.constructionCost + upgradeInvestment) *
-      context.balanceRelease.facility.roomResalePercent) /
-      100,
-  );
+  return calculateRoomResaleValue(room, definition, context.balanceRelease.facility.roomResalePercent);
 }
 
 export function getStaffRoleCount(

@@ -1,5 +1,6 @@
 import { STAFF_BREAK_POLICY } from "./staff-breaks";
 import { FOUNDER_CONSULT_POLICY } from "./founder-consults";
+import { scaleLateTierPrices } from "./upgrade-prices";
 
 export const ROOM_UPGRADE_BASE_LEVEL = 1;
 export const ROOM_UPGRADE_MAXIMUM_LEVEL = 5;
@@ -64,10 +65,9 @@ function upgrade(
 /**
  * Owner-approved editorial game balance. Future entries are planning metadata;
  * they do not construct rooms, unlock services or enable runtime modifiers.
- * November 11 cost pass preserves tier2/3 prices; tier4 is about20% higher and
- * tier5 about40% higher, rounded to the nearest $5. Effects are unchanged.
+ * Release-66 prices remain the basis for refunds on legacy rooms.
  */
-export const ROOM_UPGRADE_CATALOG: readonly RoomUpgradeDefinition[] = [
+const RELEASE_66_ROOM_UPGRADE_CATALOG: readonly RoomUpgradeDefinition[] = [
   upgrade("room.front_desk", "Front Desk", "none", 0, []),
   upgrade("room.hallway", "Hallway", "none", 0, []),
   upgrade("room.examination", "Examination Room", "examination_satisfaction_points", 2, [90, 140, 250, 420], "examination"),
@@ -92,7 +92,7 @@ export const ROOM_UPGRADE_CATALOG: readonly RoomUpgradeDefinition[] = [
   upgrade("room.surgeon_office", "Surgeon's Office", "quality_review_duration_reduction_percent", 10, [175, 265, 460, 735]),
   upgrade("room.vending", "Vending Machine", "revenue_percent", 6, [115, 170, 300, 475], "vending revenue"),
   upgrade("room.reading", "Radiology Reading Room", "reading_duration_reduction_percent", 10, [450, 675, 1190, 1890]),
-  upgrade("room.imaging_control", "Imaging Control Room", "none", 0, [], "", "retired"),
+  upgrade("room.imaging_control", "Imaging Control Room", "none", 0, [90, 140, 210, 300], "", "retired"),
   upgrade("room.mri", "MRI Room", "revenue_percent", 6, [600, 900, 1560, 2520], "MRI service revenue"),
   upgrade("room.pediatric_waiting", "Pediatric Waiting Room", "waiting_satisfaction_points", 2, [150, 225, 390, 630], "waiting families"),
   upgrade("room.pediatric_examination", "Pediatric Examination Room", "examination_satisfaction_points", 2, [150, 225, 390, 630], "visits"),
@@ -103,6 +103,28 @@ export const ROOM_UPGRADE_CATALOG: readonly RoomUpgradeDefinition[] = [
   upgrade("room.indoor_garden", "Indoor Garden", "garden_satisfaction_points", 2, [200, 300, 540, 840]),
   upgrade("room.staff_gym", "Staff Gym", "gym_morale_points", 2, [250, 375, 660, 1050]),
 ];
+
+function priceRoomUpgradeCosts(releasePrices: RoomUpgradeCosts): [] | [number, number, number, number] {
+  return releasePrices.length ? scaleLateTierPrices(releasePrices) : [];
+}
+
+export const ROOM_UPGRADE_CATALOG: readonly RoomUpgradeDefinition[] = RELEASE_66_ROOM_UPGRADE_CATALOG.map(
+  (definition) => ({
+    ...definition,
+    upgradeCosts: definition.status === "retired" ? [] : priceRoomUpgradeCosts(definition.upgradeCosts),
+  }),
+);
+
+export function getRelease66RoomUpgradeCosts(roomDefinitionId: string): RoomUpgradeCosts | undefined {
+  return RELEASE_66_ROOM_UPGRADE_CATALOG.find((definition) => definition.roomDefinitionId === roomDefinitionId)?.upgradeCosts;
+}
+
+/** Room definitions retain their price ladder even when purchases are retired. */
+export function getRoomDefinitionUpgradeCosts(roomDefinitionId: string): number[] {
+  const releasePrices = getRelease66RoomUpgradeCosts(roomDefinitionId);
+  if (!releasePrices) throw new Error(`Missing upgrade prices for ${roomDefinitionId}.`);
+  return priceRoomUpgradeCosts(releasePrices);
+}
 
 export function getRoomUpgradeDefinition(roomDefinitionId: string): RoomUpgradeDefinition | null {
   return ROOM_UPGRADE_CATALOG.find((definition) => definition.roomDefinitionId === roomDefinitionId) ?? null;

@@ -55,7 +55,7 @@ describe("employee training presentation", () => {
   it("shows future tier5 pricing while retaining a legacy queued payment", () => {
     const state = createInitialGameState(); state.facilityLevel = 2;
     const employee = addEmployee(state, "staff.receptionist", 4);
-    expect(createEmployeeTrainingView(state, employee.id)).toMatchObject({ nextLevel: 5, cost: 420, costLabel: "$420" });
+    expect(createEmployeeTrainingView(state, employee.id)).toMatchObject({ nextLevel: 5, cost: 2100, costLabel: "$2,100" });
     employee.training = { ...session("queued"), targetLevel: 5, paidAmount: 300,
       roomInstanceId: null, placeId: null, startedAtFacilityTick: null, lastProgressAtFacilityTick: 0 };
     expect(createEmployeeTrainingView(state, employee.id)).toMatchObject({ nextLevel: 5, cost: 300, costLabel: "$300", statusLabel: "Queued · working" });
@@ -138,7 +138,7 @@ describe("employee training presentation", () => {
       currentBenefitLabel: "Adds $10 per consult",
       nextBenefitLabel: "Adds $15 per consult",
       incrementBenefitLabel: "Adds $5 per consult",
-      costLabel: "$540",
+      costLabel: "$1,620",
     });
     employee.trainingLevel = 5;
     expect(createEmployeeTrainingView(state, employee.id)).toMatchObject({

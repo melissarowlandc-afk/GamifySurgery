@@ -18,7 +18,7 @@ describe("Level 4 APP role and option-B budget", () => {
   });
 
   it("prices four 10-percent revenue tiers with an APP metric independent of GLP-1", () => {
-    expect([2, 3, 4, 5].map((level) => getEmployeeTrainingCost("staff.app", level))).toEqual([150, 300, 540, 840]);
+    expect([2, 3, 4, 5].map((level) => getEmployeeTrainingCost("staff.app", level))).toEqual([150, 300, 1620, 4200]);
     expect(([1, 2, 3, 4, 5] as const).map((level) => getEmployeeTrainingPercent("staff.app", level))).toEqual([0, 10, 20, 30, 40]);
     expect(getEmployeeTrainingLevelBenefit("staff.app", 3)).toMatchObject({ metric: "app_appointment_revenue",
       totalDescription: "Increases APP appointment revenue 20%; routine APP work takes 20% less time", incrementalDescription: "Increases APP appointment revenue another 10%; routine APP work takes another 10% less time",
