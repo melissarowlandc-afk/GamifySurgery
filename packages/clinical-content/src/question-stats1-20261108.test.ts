@@ -206,7 +206,9 @@ describe("stats1 short single-skill candidates without live acceptance",()=>{
               p === "packages/game-domain/src/level-five-support.ts" ||
               p === "packages/game-domain/src/radiologist-read-income.ts" ||
               p === "packages/game-domain/src/randomness.ts" ||
-              p === "packages/game-domain/src/staff-dispatch.ts") {
+              p === "packages/game-domain/src/staff-dispatch.ts" ||
+              p === "packages/game-domain/src/displaced-routing.ts" ||
+              p === "packages/game-domain/src/gift-retail.ts") {
     expect(sourceSha256(readFileSync(url)), p).toBe(levelFiveBoundSourceSha256(p));
    } else {
     expect(createHash("sha256").update(beforeStats1Source(p, readFileSync(url, "utf8"))).digest("hex"), p).toBe(h);

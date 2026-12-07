@@ -4,6 +4,7 @@ import { getRoomNavigationAnchor, getRotatedFootprint, isInsideFacility, roomsOv
 import { findRouteFromDisplacedLocationToRoom } from "./displaced-routing";
 import { findLevelFiveSupportExitPath, getLevelFiveSupportRoomAt } from "./level-five-support";
 import { getDoorCells, rotateRoomDoor } from "./doors";
+import { giftRoomPoint } from "./gift-retail";
 import { getLiveRemodelDiagnosticPlans, reconcileDoorRoutes } from "./door-route-repair";
 import { withFacilityNavigationScope } from "./facilityNavigation";
 import type { DiagnosticOrderPlan, DomainContext, GameState, GridPoint, PlacedRoom, RoomRemodelStep } from "./types";
@@ -301,6 +302,14 @@ export function applyRoomRemodel(state: GameState, steps: readonly RoomRemodelSt
       if (!authoredCarries.has(key)) authoredCarries.set(key, to);
     };
     if (turn !== 0) {
+      if (before.roomDefinitionId === "room.gift_shop") {
+        for (const route of APPROVED_LEVEL5_SUPPORT_ROUTES["room.gift_shop"]) {
+          for (const [x, y] of route.logicalPath) {
+            const local = { x: x!, y: y! };
+            remember(giftRoomPoint(before, local), giftRoomPoint(after, local));
+          }
+        }
+      }
       // Resolve known contacts directly from their authored local coordinates.
       // Subtracting a world position can lose the exact fractional seat key.
       const navigation = definition.navigation;

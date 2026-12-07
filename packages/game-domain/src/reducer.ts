@@ -1254,11 +1254,17 @@ function roomHasActiveCharacterOrRoute(
     family.phase !== "departed" && (family.reservation?.roomInstanceId === room.id ||
       routeTouchesRoom(family.movement?.childPath.slice(family.movement.pathIndex) ?? []) ||
       routeTouchesRoom(family.movement?.parentPath.slice(family.movement.pathIndex) ?? [])))) return true;
-  if (state.retailExternalActors.some((actor) => actor.pediatricFamilyId && actor.location &&
-    pointInsideRoom(actor.location, room, context))) return true;
+  if (state.retailExternalActors.some(actor => actor.lifecycle !== "departed" && (
+    actor.location && pointInsideRoom(actor.location, room, context) ||
+    routeTouchesRoom(actor.path.slice(actor.pathIndex))
+  ))) return true;
+  if (state.retailOperations.some(trip => !["completed", "cancelled", "abandoned"].includes(trip.status) && (
+    trip.outletRoomInstanceId === room.id || pointInsideRoom(trip.location, room, context) ||
+    routeTouchesRoom(trip.path.slice(trip.pathIndex))
+  ))) return true;
 
   for (const encounter of Object.values(state.encounters)) {
-    if (encounter.lifecycle === "resolved") {
+    if (encounter.lifecycle === "resolved" && encounter.patientMovement?.kind !== "leaving_after_resolution") {
       continue;
     }
     if (
@@ -1307,7 +1313,7 @@ function roomHasActiveCharacterOrRoute(
   )) return true;
 
   if (
-    state.employees.some(
+    [...state.employees, ...(state.departingEmployees ?? [])].some(
       (employee) =>
         employee.homeRoomInstanceId === room.id ||
         pointInsideRoom(employee.location, room, context) ||
@@ -9570,7 +9576,10 @@ function reduceSellRoom(
         !next.serviceOperations.some((operation) =>
           operation.actorKind === "encounter" && operation.actorId === encounter.id &&
           operation.status !== "completed" && operation.status !== "cancelled")) {
-      encounter.patientMovement = null;
+      const movement = encounter.patientMovement;
+      if (movement?.kind !== "leaving_after_walkout" && movement?.kind !== "leaving_after_resolution") {
+        encounter.patientMovement = null;
+      }
       encounter.waitingDestination = null;
     }
   }

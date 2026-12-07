@@ -382,10 +382,31 @@ export function reconcileDoorRoutes(state: GameState, context: DomainContext, re
     const checkout = operation.giftCheckout;
     if (!repair || !checkout || (!remodel || !repaired) && doorIds.has(checkout.doorId)) continue;
     const shop = state.rooms.find(room => room.id === operation.outletRoomInstanceId);
-    const front = remodel ? publicEntrance(state, context)?.inside : undefined;
-    const doorId = shop && (live.doorUsedBy(shop.id, operation.path) ??
-      (front && checkout.contactId && findLevelFiveSupportPath(state, shop, checkout.contactId, front, context)?.doorId));
-    if (doorId) checkout.doorId = doorId;
+    if (!shop) continue;
+    const used = live.doorUsedBy(shop.id, operation.path.slice(operation.pathIndex));
+    if (used) {
+      checkout.doorId = used;
+      continue;
+    }
+    const front = publicEntrance(state, context)?.inside;
+    const definition = getRoomDefinition(shop.roomDefinitionId, context);
+    if (!checkout.contactId || !front || !definition) continue;
+    // A shopper already inside may have no unwalked door edge. Keep its
+    // reserved contact and bind it to an opening connected to public floor.
+    const route = giftContactPath(state, shop, checkout.contactId, operation.location,
+      target => findRouteFromDisplacedLocationToPoint(state, context, operation.location, target),
+      door => {
+        const cells = getDoorCells(door, shop, definition);
+        return !!cells && live.connectedDoorIds.has(door.id) &&
+          findCareAwareFacilityPath(state, context, front, cells.outside).length > 0;
+      });
+    if (route) {
+      checkout.doorId = route.doorId;
+      if (operation.status === "walking_to_outlet") {
+        operation.path = route.path;
+        operation.pathIndex = 0;
+      }
+    }
   }
   for (const trip of state.patientAmenityTrips ?? []) {
     const repaired = move(trip);

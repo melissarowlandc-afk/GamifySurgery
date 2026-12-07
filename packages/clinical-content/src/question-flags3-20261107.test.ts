@@ -150,7 +150,9 @@ describe("flags3 exact owner-flag candidates and retained live source",()=>{
               path === "packages/game-domain/src/level-five-support.ts" ||
               path === "packages/game-domain/src/radiologist-read-income.ts" ||
               path === "packages/game-domain/src/randomness.ts" ||
-              path === "packages/game-domain/src/staff-dispatch.ts") {
+              path === "packages/game-domain/src/staff-dispatch.ts" ||
+              path === "packages/game-domain/src/displaced-routing.ts" ||
+              path === "packages/game-domain/src/gift-retail.ts") {
     expect(sourceSha256(readFileSync(url)), path).toBe(levelFiveBoundSourceSha256(path));
    } else {
     expect(createHash("sha256").update(beforeFlags3AcceptanceSource(path, readFileSync(url, "utf8"))).digest("hex"), path).toBe(sha);

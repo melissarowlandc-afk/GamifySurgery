@@ -1,12 +1,12 @@
 import { observeInspectionReceipt } from "./facility-inspection";
 import { employeeCanAcceptWork, employeeCanStartOptionalWork, employeeHasPendingExit, wakeEmployeeExitsForWork } from "./employee-exit";
 import { SERVICE_INCOME_CATALOG, getServiceIncomeLine, isGiftIncomeLineId, LEVEL_FIVE_GIFT_RETAIL, type RetailOutletContract, type ServiceIncomeLine } from "@gamify-surgery/balance-config";
-import { giftAisleIsBusy, giftCheckoutContact, giftContactFree, giftContactPath, giftNativeExitPath, releaseGiftCheckout, scheduleGiftRetailDemand } from "./gift-retail";
+import { giftAisleStep, giftCheckoutContact, giftContactFree, giftContactPath, giftNativeExitPath, releaseGiftCheckout, scheduleGiftRetailDemand } from "./gift-retail";
 import { getEmployeeRoleTrainingPercent, getEmployeeTrainingMoney } from "./employee-training-effects";
 import { bindRoomUpgradeRevenueQuote, createRoomUpgradeRevenueQuote, getRoomUpgradeQuotedFee } from "./room-upgrades";
 import { createGeneratedPatientActorIdentity } from "./appearance";
 import { getDoorCells } from "./doors";
-import { roomRemodeledWhilePaused } from "./door-route-repair";
+import { doorEditedWhilePaused } from "./door-route-repair";
 import {
   encounterHasActiveServiceOperation,
   founderHasActiveServiceOperation,
@@ -542,14 +542,22 @@ function advanceMovement(state: GameState, operation: RetailOperationState, cont
   if ((operation.departureServiceOperationId || operation.actorKind === "retail_visitor") && operation.createdAtFacilityTick === state.facilityTick) return;
   if (operation.pathIndex < operation.path.length - 1) {
     const elapsed = Math.max(1, state.facilityTick - operation.lastMovedAtFacilityTick);
-    const nextIndex = Math.min(operation.path.length - 1, operation.pathIndex + elapsed * context.balanceRelease.facility.characterTravelTilesPerTick);
-    if (operation.giftCheckout && giftAisleIsBusy(state, operation, nextIndex, context)) {
-      operation.giftCheckout.aisleWaiting = true;
-      operation.resourceWaitReason = "Waiting for the Gift Shop aisle";
-      operation.lastMovedAtFacilityTick = state.facilityTick;
-      return;
+    let nextIndex = Math.min(operation.path.length - 1, operation.pathIndex + elapsed * context.balanceRelease.facility.characterTravelTilesPerTick);
+    if (operation.giftCheckout) {
+      const step = giftAisleStep(state, operation, nextIndex, context);
+      if (step === "hold") {
+        operation.giftCheckout.aisleWaiting = true;
+        operation.resourceWaitReason = "Waiting for the Gift Shop aisle";
+        operation.lastMovedAtFacilityTick = state.facilityTick;
+        return;
+      }
+      if (step !== "clear") {
+        operation.path = [operation.location, step, ...operation.path.slice(operation.pathIndex)];
+        nextIndex = 1;
+      }
+      delete operation.giftCheckout.aisleWaiting;
+      operation.resourceWaitReason = null;
     }
-    if (operation.giftCheckout) { delete operation.giftCheckout.aisleWaiting; operation.resourceWaitReason = null; }
     operation.pathIndex = nextIndex;
     operation.lastMovedAtFacilityTick = state.facilityTick;
     setActorMovement(state, operation);
@@ -1040,7 +1048,7 @@ export function advanceRetailOperations(state: GameState, context: DomainContext
 /** Load/access reconciliation releases contacts without dispensing or advancing
  * any clock. A blocked native return holds its exact cursor until access returns. */
 export function reconcileGiftRetailTrips(state: GameState, context: DomainContext): void {
-  if (roomRemodeledWhilePaused(state)) return;
+  if (doorEditedWhilePaused(state)) return;
   for (const trip of state.retailOperations) {
     if (!trip.giftCheckout || terminal(trip)) continue;
     if (["walking_to_outlet", "queued", "purchasing"].includes(trip.status) &&

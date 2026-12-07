@@ -3,6 +3,7 @@ import { APPROVED_PEDIATRIC_SUPPORT_ROUTES } from "@gamify-surgery/balance-confi
 import { findDeterministicFacilityPath, getOccupiedTiles, getRoomNavigationAnchor } from "./spatial";
 import { findCareAwareFacilityPath } from "./care-room-access";
 import { giftNativeExitPath } from "./gift-retail";
+import { findLevelFiveSupportExitPath, getLevelFiveSupportRoomAt } from "./level-five-support";
 import type { DomainContext, GameState, GridPoint } from "./types";
 
 const STEPS = [{ x: 0, y: -1 }, { x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }] as const;
@@ -93,7 +94,8 @@ export function findRouteFromDisplacedLocationToPoint(
   if (!Number.isInteger(start.x) || !Number.isInteger(start.y)) {
     const room = state.rooms.find(row => {
       const def = definition(context, row.roomDefinitionId);
-      return def && row.orientation === 0 && start.x + .5 >= row.x && start.x + .5 < row.x + def.width &&
+      return def && (row.orientation === 0 || row.roomDefinitionId === "room.gift_shop") &&
+        start.x + .5 >= row.x && start.x + .5 < row.x + def.width &&
         start.y + .5 >= row.y && start.y + .5 < row.y + def.height;
     });
     if (room?.roomDefinitionId === "room.gift_shop" && state.facilityLevel >= 5) {
@@ -165,7 +167,8 @@ export function findRouteFromDisplacedLocationToPublicEntrance(
 ): GridPoint[] {
   const publicEntrance = entrance(state, context);
   if (!publicEntrance) return [];
-  const ordinary = !Number.isInteger(start.x) || !Number.isInteger(start.y)
+  const fractional = !Number.isInteger(start.x) || !Number.isInteger(start.y);
+  const ordinary = fractional
     ? findRouteFromDisplacedLocationToPoint(state, context, start, publicEntrance.inside)
     : findDeterministicFacilityPath(
     start,
@@ -174,7 +177,13 @@ export function findRouteFromDisplacedLocationToPublicEntrance(
     state.doors,
     (id) => definition(context, id),
   );
-  return ordinary.length > 0
-    ? [...ordinary, publicEntrance.outside]
-    : grassPath(state, context, start, publicEntrance.outside);
+  if (ordinary.length) return [...ordinary, publicEntrance.outside];
+  if (fractional) {
+    const support = getLevelFiveSupportRoomAt(state, start);
+    if (support?.orientation === 0 && support.roomDefinitionId !== "room.gift_shop") {
+      const path = findLevelFiveSupportExitPath(state, support, start, publicEntrance.inside, context);
+      if (path.length) return [...path, publicEntrance.outside];
+    }
+  }
+  return grassPath(state, context, start, publicEntrance.outside);
 }

@@ -1,4 +1,4 @@
-import { getServiceIncomeLine } from "@gamify-surgery/balance-config";
+import { getServiceIncomeLine, isGiftIncomeLineId } from "@gamify-surgery/balance-config";
 import { getDoorCells } from "./doors";
 import { deterministicInteger, RANDOM_STREAMS } from "./randomness";
 import { getRoomDefinition, isRoomOperationalForFacilityWork } from "./selectors";
@@ -247,8 +247,14 @@ export function advanceProcedureCompanion(
     const departingPatient = operation.actorKind === "encounter"
       ? Boolean(state.encounters[operation.actorId]?.patientMovement?.kind === "leaving_after_resolution") : operation.status === "leaving";
     const followPatient = patient && (!terminalVisit || departingPatient);
-    const path = followPatient ? route(actor.location, patient, flow.periopRoomInstanceId) : exitRoute(actor.location);
-    actor.movementWaitReason = path.length ? null : "Waiting for a connected exit route";
+    const giftExit = isGiftIncomeLineId(operation.departureItinerary?.retailIncomeLineId ?? "")
+      ? operation.visitorTravel?.offscreenEndpoint : null;
+    const target = followPatient ? patient : giftExit;
+    const path = target ? route(actor.location, target, flow.periopRoomInstanceId) : exitRoute(actor.location);
+    // A fractional patient contact can be unreachable as a follow target
+    // while the companion can still reach the public exit.
+    actor.movementWaitReason = path.length || followPatient && exitRoute(actor.location).length
+      ? null : "Waiting for a connected exit route";
     if (path.length) walk(state, context, actor, path, createdThisTick);
     else { recoverRestroom(); actor.lastMovedAtFacilityTick = state.facilityTick; }
     actor.lifecycle = "departing";
@@ -256,7 +262,8 @@ export function advanceProcedureCompanion(
     // A walking companion disappears only at its off-map endpoint. A patient
     // can finish first without deleting or teleporting the trailing companion.
     if ((!followPatient && path.length > 0 && actor.pathIndex === actor.path.length - 1) ||
-      (actor.location && (actor.location.x < 0 || actor.location.x >= gridWidth) && actor.location.y >= gridHeight)) {
+      (actor.location && (actor.location.x < 0 || actor.location.x >= gridWidth) && actor.location.y >= gridHeight &&
+        (!giftExit || samePoint(actor.location, giftExit)))) {
       actor.lifecycle = "departed";
       actor.location = null;
       actor.path = [];

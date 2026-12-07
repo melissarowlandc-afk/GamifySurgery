@@ -30,6 +30,7 @@ import { settledStateQuery, withSettledStateQueries } from "./settledStateQuerie
 import { getRoomCareAnchor, getRoomCareStations, getRoomNavigationAnchor, getRoomWaitingAnchors, getRotatedFootprint } from "./spatial";
 import { deterministicInteger, RANDOM_STREAMS } from "./randomness";
 import { findRouteFromDisplacedLocationToPoint } from "./displaced-routing";
+import { giftNativeExitPath, giftShopAtPoint } from "./gift-retail";
 import { findCareAwareFacilityPath, pathEntersUnauthorizedProtectedRoom } from "./care-room-access";
 import { getPatientAmenityTrip, hasActivePatientAmenityTrip, requestPatientAmenityReturn } from "./patient-amenities";
 import { findLevelFiveSupportExitPath, getLevelFiveSupportRoomAt } from "./level-five-support";
@@ -277,9 +278,10 @@ export function pathServiceVisitorToOffscreenEndpoint(
   if (start.y >= context.balanceRelease.facility.gridHeight) {
     return straightServiceVisitorSidewalkPath(start, endpoint);
   }
-  const internal = findCareAwareFacilityPath(
-    state, context, start, entrance.inside,
-  );
+  const shop = !Number.isInteger(start.x) || !Number.isInteger(start.y) ? giftShopAtPoint(state, start) : undefined;
+  const internal = shop
+    ? giftNativeExitPath(state, shop, start, outside => findCareAwareFacilityPath(state, context, outside, entrance.inside))
+    : findCareAwareFacilityPath(state, context, start, entrance.inside);
   return internal.length > 0
     ? joinPaths(internal, [entrance.outside], straightServiceVisitorSidewalkPath(entrance.outside, endpoint))
     : [];
@@ -1806,6 +1808,13 @@ export function interruptServiceOperationsForRoomSale(
   const interrupted: string[] = [];
   for (const operation of state.serviceOperations) {
     if (!active(operation)) continue;
+    if (operation.actorKind === "visitor" && operation.status === "leaving" &&
+        operationInsideRoom(state, operation, roomId, context)) {
+      // Capture the existing departure while the room and its openings
+      // still exist. A sold footprint may be surrounded by other rooms.
+      ensureCompleteVisitorDeparture(state, operation, context);
+      continue;
+    }
     const touchesRoom = operation.reservedRoomInstanceIds.includes(roomId) ||
       operation.transitionHeldRoomInstanceIds?.includes(roomId) ||
       operation.periopBedReservation?.roomInstanceId === roomId;
