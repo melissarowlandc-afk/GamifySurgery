@@ -16,7 +16,7 @@ import { synchronizeRoomUpkeepOutages } from "../src/room-upkeep-outages";
 
 // D-2026-11-18-09. Test owner numbers, never derive the expected cap from balance.
 const changedCaps = [
-  { id: "room.ambulatory_or", cap: 4, change: "raised" },
+  { id: "room.ambulatory_or", cap: 8, change: "raised" },
   { id: "room.endoscopy", cap: 6, change: "raised" },
   { id: "room.xray", cap: 2, change: "raised" },
   { id: "room.ultrasound", cap: 2, change: "raised" },

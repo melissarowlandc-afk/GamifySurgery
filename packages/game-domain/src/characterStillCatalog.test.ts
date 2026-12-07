@@ -25,11 +25,11 @@ import {
 } from "./characterStillCatalog";
 
 describe("character still selection catalog", () => {
-  it("covers all 494 packaged identities through explicit selection categories", () => {
-    expect(CHARACTER_STILL_CATALOG).toHaveLength(494);
-    expect(new Set(CHARACTER_STILL_CATALOG.map((entry) => entry.stillId)).size).toBe(494);
+  it("covers all 496 packaged identities through explicit selection categories", () => {
+    expect(CHARACTER_STILL_CATALOG).toHaveLength(496);
+    expect(new Set(CHARACTER_STILL_CATALOG.map((entry) => entry.stillId)).size).toBe(496);
     expect(PATIENT_CHARACTER_STILLS).toHaveLength(179);
-    expect(STAFF_CHARACTER_STILLS).toHaveLength(164);
+    expect(STAFF_CHARACTER_STILLS).toHaveLength(166);
     expect(FOUNDER_STILL_IDS).toHaveLength(30);
     expect(EXPLICIT_ADDITIONAL_AVATAR_STILLS).toHaveLength(6);
     expect(FUTURE_PRESENTATION_CHARACTER_STILLS).toHaveLength(0);
@@ -216,7 +216,7 @@ describe("character still selection catalog", () => {
   it("admits all fourteen manager-approved v6d staff only to their single assigned role", () => {
     const rolePools = [
       ["staff.imaging_technician", 11], ["staff.phlebotomist", 5],
-      ["staff.laboratory_technician", 4], ["staff.surgeon", 12], ["staff.or_nurse", 6],
+      ["staff.laboratory_technician", 4], ["staff.surgeon", 12], ["staff.or_nurse", 8],
       ["staff.pharmacist", 4], ["staff.repair_person", 4],
     ] as const;
     const additions = STAFF_CHARACTER_STILLS.filter(entry => entry.sourceCohort === "staff-gapfill-v6d");

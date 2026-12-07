@@ -38,10 +38,10 @@ const ASSET_ROOTS: Partial<Record<CharacterStillCohort, string>> = {
 
 describe("characterStillRegistry", () => {
   it("exposes every packaged identity and cardinal still without fallback", () => {
-    expect(characterStillRegistry.counts).toEqual({ identities: 494, cardinalPoses: 3952, clipboardPoses: 30, assets: 3982 });
+    expect(characterStillRegistry.counts).toEqual({ identities: 496, cardinalPoses: 3968, clipboardPoses: 30, assets: 3998 });
     const entries = getAllCharacterStillEntries();
-    expect(entries).toHaveLength(494);
-    expect(new Set(entries.map((entry) => entry.id)).size).toBe(494);
+    expect(entries).toHaveLength(496);
+    expect(new Set(entries.map((entry) => entry.id)).size).toBe(496);
     for (const entry of entries) {
       for (const posture of ["stand", "sit"] as const) {
         for (const direction of CHARACTER_STILL_DIRECTIONS) {
@@ -54,7 +54,7 @@ describe("characterStillRegistry", () => {
       }
     }
     const seatedAssets = entries.flatMap((entry) => CHARACTER_STILL_DIRECTIONS.map((direction) => entry.poses.sit[direction]));
-    expect(seatedAssets).toHaveLength(1976);
+    expect(seatedAssets).toHaveLength(1984);
     for (const asset of seatedAssets) {
       expect(Number.isFinite(asset.anchors.seatContactY)).toBe(true);
       expect(asset.anchors.seatContactY).toBeGreaterThan(0);

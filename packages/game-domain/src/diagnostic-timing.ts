@@ -108,13 +108,15 @@ type Calendar = {
   intervals: DiagnosticCalendarIndex<Interval[]>;
   actors: Map<string, ActorInterval[]>;
   /** Occupied beds/transfer rooms must be claimed before future chains are seeded. */
-  heldResources: Map<string, Set<string>>;
+  heldResources: DiagnosticCalendarIndex<Set<string>>;
   operationCompletions: Map<string, OperationCompletion>;
   readingHandoffs: Map<string, { resource: DiagnosticResourceChoice; atTick: number }>;
   readingProjection: ReadingProjection | null;
   acceptedPatientAtTick?: number;
 };
 type DraftPhase = Pick<DiagnosticOrderPhase, "id" | "componentId" | "kind" | "mode" | "patientPresent" | "durationMinutes" | "dependsOn" | "requirement" | "readingUpgradeWork">;
+type PhaseRank = { resource: DiagnosticResourceChoice | null; starts: number; walkingMinutes: number; workMinutes: number };
+type PhaseOption = PhaseRank & { homeMismatch: number; patientPath: GridPoint[]; employeePaths: { employeeId: string; path: GridPoint[] }[]; founderPath: GridPoint[] };
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const activeOperation = (operation: Pick<ServiceOperationState, "status">) => operation.status !== "completed" && operation.status !== "cancelled";
 
@@ -124,7 +126,7 @@ function cloneCalendar(calendar: Calendar): Calendar {
   return { intervals: new DiagnosticCalendarIndex([...calendar.intervals].map(([key, intervals]) => [key, intervals.slice()])),
     acceptedPatientAtTick: calendar.acceptedPatientAtTick,
     actors: new Map([...calendar.actors].map(([key, intervals]) => [key, intervals.slice()])),
-    heldResources: new Map([...calendar.heldResources].map(([key, owners]) => [key, new Set(owners)])),
+    heldResources: new DiagnosticCalendarIndex([...calendar.heldResources].map(([key, owners]) => [key, new Set(owners)])),
     operationCompletions: new Map(calendar.operationCompletions),
     readingHandoffs: new Map(calendar.readingHandoffs),
     readingProjection: calendar.readingProjection ? { baseline: cloneCalendar(calendar.readingProjection.baseline),
@@ -140,13 +142,15 @@ function holdResource(calendar: Calendar, key: string, ownerId: string): void {
 }
 
 function heldByAnother(calendar: Calendar, resource: DiagnosticResourceChoice, ownerId?: string): boolean {
-  return ["room:" + resource.roomInstanceId, ...resource.employeeIds.map((id) => `employee:${id}`),
-    ...(resource.provider?.kind === "employee" ? [`employee:${resource.provider.employeeId}`] : []),
-    ...(resource.stationId ? [`station:${resource.roomInstanceId}:${resource.stationId}`] :
-    [...calendar.heldResources.keys()].filter((key) => key.startsWith(`station:${resource.roomInstanceId}:`)))].some((key) => {
+  const roomId = resource.roomInstanceId;
+  const blocked = (key: string) => {
     const owners = calendar.heldResources.get(key);
     return owners && (!ownerId || !owners.has(ownerId));
-  });
+  };
+  return Boolean(blocked(`room:${roomId}`) || resource.employeeIds.some(id => blocked(`employee:${id}`)) ||
+    resource.provider?.kind === "employee" && blocked(`employee:${resource.provider.employeeId}`) ||
+    (resource.stationId ? blocked(`station:${roomId}:${resource.stationId}`)
+      : calendar.heldResources.keysWithPrefix(`station:${roomId}:`).some(blocked)));
 }
 
 function releaseHold(calendar: Calendar, key: string, ownerId: string, starts: number, ends: number): void {
@@ -197,7 +201,11 @@ function reserve(calendar: Calendar, resource: DiagnosticResourceChoice, starts:
 }
 
 function actorOrigin(calendar: Calendar, actorId: string, atTick: number, fallback: GridPoint): GridPoint {
-  return (calendar.actors.get(actorId) ?? []).filter((interval) => interval.ends <= atTick).sort((a, b) => b.ends - a.ends)[0]?.destination ?? fallback;
+  let latest: ActorInterval | undefined;
+  for (const interval of calendar.actors.get(actorId) ?? []) {
+    if (interval.ends <= atTick && (!latest || interval.ends > latest.ends)) latest = interval;
+  }
+  return latest?.destination ?? fallback;
 }
 
 function firstSlot(intervals: readonly Interval[], ready: number, minutes: number): number {
@@ -209,13 +217,179 @@ function firstSlot(intervals: readonly Interval[], ready: number, minutes: numbe
   return starts;
 }
 
+function comparePhaseRank(a: PhaseRank, b: PhaseRank, includeWork: boolean): number {
+  return (a.starts + a.walkingMinutes + (includeWork ? a.workMinutes : 0)) - (b.starts + b.walkingMinutes + (includeWork ? b.workMinutes : 0)) ||
+    (a.resource?.roomInstanceId ?? "").localeCompare(b.resource?.roomInstanceId ?? "") ||
+    (a.resource?.stationId ?? "").localeCompare(b.resource?.stationId ?? "") ||
+    (a.resource?.employeeIds.join(":") ?? "").localeCompare(b.resource?.employeeIds.join(":") ?? "");
+}
+
+/** Search only the procedure teams that can affect the existing rank. Each
+ * contact, worker and provider supplies an optimistic slot independently. Actual
+ * contenders and their home-staff witnesses still use the full route/slot
+ * evaluator, including its original retries and candidate tie order. */
+function boundedProcedureOptions(state: GameState, calendar: Calendar, choices: readonly (DiagnosticResourceChoice | null)[],
+  ready: number, tilesPerTick: number, patientRoute: (resource: DiagnosticResourceChoice) => GridPoint[] | null,
+  duration: (resource: DiagnosticResourceChoice) => number, includeWork: boolean, specialistPriority: boolean,
+  evaluate: (resource: DiagnosticResourceChoice, patientPath: GridPoint[], workMinutes: number) => PhaseOption | undefined,
+  mismatch: (resource: DiagnosticResourceChoice) => number): PhaseOption[] | undefined {
+  if (!Number.isFinite(ready) || !(tilesPerTick > 0)) return;
+  type Bound = PhaseRank & { resource: DiagnosticResourceChoice; ordinal: number; group: Bound[];
+    patientPath: GridPoint[]; homeMismatch?: number; resolved: boolean; option?: PhaseOption };
+  type Crew = { founder: number[]; others: number[]; minimumWork: number; resource: DiagnosticResourceChoice };
+  const minimumStart = Math.ceil(Math.max(state.facilityTick, ready));
+  const rooms = new Map<string, Map<string | null, Crew>>();
+  const work = new Float64Array(choices.length);
+  for (const [ordinal, resource] of choices.entries()) {
+    if (!resource) return;
+    const workMinutes = duration(resource);
+    if (workMinutes < 0 || !Number.isFinite(workMinutes)) return;
+    work[ordinal] = workMinutes;
+    let stations = rooms.get(resource.roomInstanceId);
+    if (!stations) rooms.set(resource.roomInstanceId, stations = new Map());
+    let crew = stations.get(resource.stationId);
+    if (!crew) stations.set(resource.stationId, crew = { founder: [], others: [], minimumWork: workMinutes, resource });
+    crew.minimumWork = Math.min(crew.minimumWork, workMinutes);
+    (resource.provider?.kind === "founder" ? crew.founder : crew.others).push(ordinal);
+  }
+  const staffSlots = new Map<string, Map<string, (minutes: number) => number>>();
+  const providerSlots = new Map<string, (minutes: number) => number>();
+  const availableSpecialists = new Set(state.employees.filter(employee => !isEmployeeAwayForTraining(employee)).map(employee => employee.id));
+  function slotFor(keys: readonly string[]) {
+    const intervals = keys.flatMap(key => calendar.intervals.get(key) ?? []).sort((a, b) => a.starts - b.starts || a.ends - b.ends);
+    const slots = new Map<number, number>();
+    return (minutes: number) => {
+      let slot = slots.get(minutes);
+      if (slot === undefined) {
+        slot = firstSlot(intervals, minimumStart, minutes);
+        slots.set(minutes, slot);
+      }
+      return slot;
+    };
+  }
+  const score = (starts: number, walking: number, minutes: number) => starts + walking + (includeWork ? minutes : 0);
+  const compareBounds = (a: Bound, b: Bound) => comparePhaseRank(a, b, includeWork) || a.ordinal - b.ordinal;
+  function contactFor(crew: Crew) {
+    const { roomInstanceId: roomId, stationId: station } = crew.resource;
+    const patientPath = patientRoute(crew.resource);
+    if (!patientPath) return null;
+    const walkingMinutes = Math.ceil(Math.max(0, patientPath.length - 1) / tilesPerTick);
+    const roomSlot = slotFor([`room:${roomId}`, ...(station === null
+      ? calendar.intervals.keysWithPrefix(`station:${roomId}:`) : [`station:${roomId}:${station}`])]);
+    const starts = roomSlot(crew.minimumWork + walkingMinutes);
+    // First bound whole contacts by the room alone. Only open a contact
+    // whose best possible crew can influence the current search.
+    function boundCrew(ordinals: readonly number[]) {
+      const groups = new Map<"founder" | "employee" | null, Bound[]>();
+      const bounds: Bound[] = [];
+      for (const ordinal of ordinals) {
+        const resource = choices[ordinal]!;
+        const workMinutes = work[ordinal]!;
+        const minutes = workMinutes + walkingMinutes;
+        // The combined slot cannot open before any of its independent keys.
+        let earliest = roomSlot(minutes);
+        for (const id of resource.employeeIds) {
+          let homes = staffSlots.get(id);
+          if (!homes) staffSlots.set(id, homes = new Map());
+          let slot = homes.get(roomId);
+          if (!slot) {
+            const coverage = calendar.intervals.keysWithPrefix(`coverage:${id}:`).filter(key => key !== `coverage:${id}:${roomId}`);
+            slot = slotFor([`employee:${id}`, ...coverage]);
+            homes.set(roomId, slot);
+          }
+          earliest = Math.max(earliest, slot(minutes));
+        }
+        const provider = resource.provider;
+        if (provider) {
+          const key = provider.kind === "founder" ? "founder" : `employee:${provider.employeeId}`;
+          let slot = providerSlots.get(key);
+          if (!slot) providerSlots.set(key, slot = slotFor([key]));
+          earliest = Math.max(earliest, slot(minutes));
+        }
+        const kind = provider?.kind ?? null;
+        let group = groups.get(kind);
+        if (!group) groups.set(kind, group = []);
+        const bound = { resource, ordinal, starts: earliest, walkingMinutes, workMinutes, patientPath, group, resolved: false } as Bound;
+        group.push(bound);
+        bounds.push(bound);
+      }
+      return bounds.sort(compareBounds);
+    }
+    let founders: Bound[] | undefined;
+    let others: Bound[] | undefined;
+    return { starts, score: score(starts, walkingMinutes, crew.minimumWork),
+      founders: () => founders ??= boundCrew(crew.founder), others: () => others ??= boundCrew(crew.others) };
+  }
+  const contacts = [...rooms.values()].flatMap(stations => [...stations.values()].flatMap(crew => {
+    const contact = contactFor(crew);
+    return contact ? [contact] : [];
+  }));
+  if (contacts.some(contact => !Number.isFinite(contact.score))) return;
+  const evaluated = new Map<number, PhaseOption>();
+  const resolve = (bound: Bound) => {
+    if (!bound.resolved) {
+      bound.option = evaluate(bound.resource, bound.patientPath, bound.workMinutes);
+      bound.resolved = true;
+      if (bound.option) evaluated.set(bound.ordinal, bound.option);
+    }
+    return bound.option;
+  };
+  const homeMismatch = (bound: Bound) => bound.option?.homeMismatch ?? (bound.homeMismatch ??= mismatch(bound.resource));
+  const rankedContacts = [...contacts].sort((a, b) => a.score - b.score);
+  const findWinner = (lane: "specialist" | "founder" | "other", cutoff = Infinity) => {
+    let best: { option: PhaseOption; ordinal: number } | undefined;
+    for (const contact of rankedContacts) {
+      if (best && contact.score > score(best.option.starts, best.option.walkingMinutes, best.option.workMinutes)) break;
+      if (contact.starts > cutoff) continue;
+      for (const bound of lane === "founder" ? contact.founders() : contact.others()) {
+        if (best && (comparePhaseRank(bound, best.option, includeWork) || bound.ordinal - best.ordinal) >= 0) break;
+        const provider = bound.resource.provider;
+        if (bound.starts > cutoff || lane === "specialist" &&
+            (provider?.kind !== "employee" || !availableSpecialists.has(provider.employeeId))) continue;
+        const option = resolve(bound);
+        if (!option || option.starts > cutoff ||
+            best && (comparePhaseRank(option, best.option, includeWork) || bound.ordinal - best.ordinal) >= 0) continue;
+        // The home-staff witness need only be earlier and have fewer
+        // mismatches. It can belong to a crew that cannot win this search.
+        if (!sharedPeriop(bound.resource) && bound.group.some(other => other.starts <= option.starts && homeMismatch(other) < option.homeMismatch &&
+            (resolve(other)?.starts ?? Infinity) <= option.starts)) continue;
+        best = { option, ordinal: bound.ordinal };
+      }
+    }
+    return best;
+  };
+  if (specialistPriority) {
+    let earliestFounder = Infinity;
+    for (const contact of [...contacts].sort((a, b) => a.starts - b.starts)) {
+      if (contact.starts >= earliestFounder) break;
+      for (const founder of contact.founders()) {
+        if (founder.starts < earliestFounder) earliestFounder = Math.min(earliestFounder, resolve(founder)?.starts ?? Infinity);
+      }
+    }
+    // Home preference cannot remove the minimum start: each removed
+    // candidate has a witness at an equal or earlier start.
+    const specialist = findWinner("specialist", (earliestFounder === Infinity ? ready : earliestFounder) + PROCEDURAL_SPECIALIST_SHORT_WAIT_MINUTES);
+    if (!specialist && !findWinner("founder")) findWinner("other");
+  } else {
+    // Ordinary shared Peri-op work has no provider lane.
+    if ([...rooms.values()].some(stations => [...stations.values()].some(crew => crew.founder.length))) return;
+    findWinner("other");
+  }
+  // Retain all evaluated options in their original order for the shared
+  // home-preference and provider selection below.
+  return [...evaluated].sort((a, b) => a[0] - b[0]).map(([, option]) => option);
+}
+
 function roomAvailable(state: GameState, context: DomainContext, roomId: string): boolean {
   return isRoomAvailableForNewFacilityWork(state, roomId, context);
 }
 
+const installedStaffQuery = Symbol("diagnostic-installed-staff");
 function installedEmployees(state: GameState, context: DomainContext, roleId: string, exactHomeRoomId?: string) {
-  return state.employees.filter((employee) => employee.staffRoleDefinitionId === roleId && employee.homeRoomInstanceId !== null &&
-    (!exactHomeRoomId || employee.homeRoomInstanceId === exactHomeRoomId) && roomAvailable(state, context, employee.homeRoomInstanceId)).sort((a, b) => a.id.localeCompare(b.id));
+  return settledStateQuery(state, context, installedStaffQuery, JSON.stringify([roleId, exactHomeRoomId]), () =>
+    state.employees.filter((employee) => employee.staffRoleDefinitionId === roleId && employee.homeRoomInstanceId !== null &&
+      (!exactHomeRoomId || employee.homeRoomInstanceId === exactHomeRoomId) && roomAvailable(state, context, employee.homeRoomInstanceId))
+      .sort((a, b) => a.id.localeCompare(b.id)));
 }
 
 /** History is a fallback for background work; live carrier copies are authoritative. */
@@ -250,12 +424,17 @@ function procedureSpotsFor(state: GameState, context: DomainContext, room: Place
     () => getProcedureStaffStandingSpots(room, definition, state.doors, actor));
 }
 const resourceQuery = Symbol("diagnostic-resources");
-function resourceCandidates(state: GameState, context: DomainContext, requirement: DiagnosticResourceRequirement): DiagnosticResourceChoice[] {
-  return settledStateQuery(state, context, resourceQuery, JSON.stringify(requirement), () => computeResourceCandidates(state, context, requirement));
+type ResourceContact = Pick<DiagnosticResourceChoice, "roomInstanceId" | "stationId">;
+function resourceCandidates(state: GameState, context: DomainContext, requirement: DiagnosticResourceRequirement,
+  contact?: ResourceContact | null): DiagnosticResourceChoice[] {
+  const key = JSON.stringify([requirement, contact?.roomInstanceId, contact?.stationId]);
+  return settledStateQuery(state, context, resourceQuery, key, () => computeResourceCandidates(state, context, requirement, contact));
 }
-function computeResourceCandidates(state: GameState, context: DomainContext, requirement: DiagnosticResourceRequirement): DiagnosticResourceChoice[] {
+function computeResourceCandidates(state: GameState, context: DomainContext, requirement: DiagnosticResourceRequirement,
+  contact?: ResourceContact | null): DiagnosticResourceChoice[] {
   const candidates: DiagnosticResourceChoice[] = [];
-  for (const room of [...state.rooms].sort((a, b) => a.id.localeCompare(b.id))) {
+  const rooms = contact ? state.rooms.filter(room => room.id === contact.roomInstanceId) : [...state.rooms].sort((a, b) => a.id.localeCompare(b.id));
+  for (const room of rooms) {
     if (room.roomDefinitionId !== requirement.roomDefinitionId || !roomAvailable(state, context, room.id)) continue;
     const definition = getRoomDefinition(room.roomDefinitionId, context);
     if (!definition) continue;
@@ -290,7 +469,7 @@ function computeResourceCandidates(state: GameState, context: DomainContext, req
       }
       for (const reader of readers) {
         const station = DIAGNOSTIC_READING_WORKSTATIONS.find((entry) => entry.id === assigned.get(reader.id));
-        if (!station) continue;
+        if (!station || contact && station.id !== contact.stationId) continue;
         const local = rotateRoomLocalPoint(station.staffAnchor, definition, room.orientation);
         const anchor = { x: room.x + local.x, y: room.y + local.y };
         candidates.push({ roomInstanceId: room.id, roomDefinitionId: room.roomDefinitionId, stationId: station.id,
@@ -298,17 +477,22 @@ function computeResourceCandidates(state: GameState, context: DomainContext, req
       }
       continue;
     }
-    const stations = requirement.stationKind === "periop_bed"
+    const allStations = requirement.stationKind === "periop_bed"
       ? getRoomCareStations(room, definition, state.doors, state.rooms, facilityDefinitionReader(context)).map((station) => ({ id: station.id, anchor: station.patientAnchor }))
       : [{ id: null, anchor: room.roomDefinitionId === "room.phlebotomy" ? getRoomCareAnchor(room, definition, "patient") : getRoomNavigationAnchor(room, definition, "primary") }];
+    const stations = contact ? allStations.filter(station => station.id === contact.stationId) : allStations;
+    const procedureSpots = requirement.providerRoleDefinitionIds.some(isProceduralSpecialistRole) && usesApprovedProcedureStaffSpots(room, definition);
+    const providerSpot = procedureSpots ? procedureSpotsFor(state, context, room, definition, "provider")[0] : null;
+    const hasProcedureNurseSpot = providerSpot && procedureSpotsFor(state, context, room, definition, "nurse").length > 0;
+    const staffAnchor = requirement.stationKind === "periop_bed" ? getRoomSharedStaffAnchor(room, definition) :
+      room.roomDefinitionId === "room.phlebotomy" && requirement.staffRoleDefinitionIds.includes("staff.phlebotomist")
+        ? getRoomCareAnchor(room, definition, "clinician") : getRoomNavigationAnchor(room, definition, "staff");
     for (const group of groups) for (const provider of providers) for (const station of stations) {
       if (provider?.kind === "employee" && group.includes(provider.employeeId)) continue;
-      const procedureSpots = provider && requirement.providerRoleDefinitionIds.some(isProceduralSpecialistRole) && usesApprovedProcedureStaffSpots(room, definition);
-      const providerSpot = procedureSpots ? procedureSpotsFor(state, context, room, definition, "provider")[0] : null;
-      if (procedureSpots && (!providerSpot || !procedureSpotsFor(state, context, room, definition, "nurse").length)) continue;
+      if (provider && procedureSpots && !hasProcedureNurseSpot) continue;
       candidates.push({ roomInstanceId: room.id, roomDefinitionId: room.roomDefinitionId, stationId: station.id,
-        employeeIds: group, provider, patientAnchor: station.anchor, staffAnchor: requirement.stationKind === "periop_bed" ? getRoomSharedStaffAnchor(room, definition) :
-          providerSpot?.anchor ?? (room.roomDefinitionId === "room.phlebotomy" && requirement.staffRoleDefinitionIds.includes("staff.phlebotomist") ? getRoomCareAnchor(room, definition, "clinician") : getRoomNavigationAnchor(room, definition, "staff")) });
+        employeeIds: group, provider, patientAnchor: station.anchor,
+        staffAnchor: provider && providerSpot && requirement.stationKind !== "periop_bed" ? providerSpot.anchor : staffAnchor });
     }
   }
   return candidates;
@@ -337,13 +521,14 @@ function path(state: GameState, context: DomainContext, origin: GridPoint, desti
   return route;
 }
 
+const roomAtPointQuery = Symbol("diagnostic-room-at-point");
 function containingRoomId(state: GameState, context: DomainContext, point: GridPoint): string | undefined {
-  return state.rooms.find((room) => {
+  return settledStateQuery(state, context, roomAtPointQuery, JSON.stringify([point.x, point.y]), () => state.rooms.find(room => {
     const definition = getRoomDefinition(room.roomDefinitionId, context);
     if (!definition) return false;
     const footprint = getRotatedFootprint(definition, room.orientation);
     return point.x >= room.x && point.y >= room.y && point.x < room.x + footprint.width && point.y < room.y + footprint.height;
-  })?.id;
+  })?.id);
 }
 
 function canAssignDiagnosticResource(state: GameState, context: DomainContext, resource: DiagnosticResourceChoice, acceptedAtTick?: number): boolean {
@@ -372,25 +557,37 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
   }
   const tilesPerTick = context.balanceRelease.facility.characterTravelTilesPerTick;
   const restrictNewAssignments = !workHasArrived && hasPendingEmployeeExits(state);
+  const homeStaff = new Map<string, { employee: EmployeeState; mayLeave?: boolean }>();
+  const availableFrom = (id: string, roomId: string) => {
+    let staff = homeStaff.get(id);
+    if (!staff) {
+      staff = { employee: state.employees.find(employee => employee.id === id)! };
+      homeStaff.set(id, staff);
+    }
+    return staff.employee.homeRoomInstanceId === roomId ||
+      (staff.mayLeave ??= !hasQueuedHomeRoomWork(state, context, staff.employee, ownerId));
+  };
   // A replacement nurse can cover the accepted bed without changing its station.
-  const choices = draft.requirement ? resourceCandidates(state, context, draft.requirement).filter((resource) =>
+  const choices = draft.requirement ? resourceCandidates(state, context, draft.requirement, preferred).filter((resource) =>
+    (!preferred || preferredStationOnly || resource.employeeIds.join(":") === preferred.employeeIds.join(":") &&
+      JSON.stringify(resource.provider) === JSON.stringify(preferred.provider)) &&
     (!restrictNewAssignments || canAssignDiagnosticResource(state, context, resource, acceptedAtTick)) &&
-    (preferred || sharedPeriop(resource) || [...resource.employeeIds, ...(resource.provider?.kind === "employee" ? [resource.provider.employeeId] : [])].every(id => {
-      const employee = state.employees.find(candidate => candidate.id === id)!;
-      return employee.homeRoomInstanceId === resource.roomInstanceId || !hasQueuedHomeRoomWork(state, context, employee, ownerId);
-    })) &&
-    !heldByAnother(calendar, resource, ownerId) && (!preferred || (resource.roomInstanceId === preferred.roomInstanceId && resource.stationId === preferred.stationId &&
-      (preferredStationOnly || resource.employeeIds.join(":") === preferred.employeeIds.join(":") && JSON.stringify(resource.provider) === JSON.stringify(preferred.provider)))))
+    (preferred || sharedPeriop(resource) || resource.employeeIds.every(id => availableFrom(id, resource.roomInstanceId)) &&
+      (resource.provider?.kind !== "employee" || availableFrom(resource.provider.employeeId, resource.roomInstanceId))) &&
+    !heldByAnother(calendar, resource, ownerId))
     .map((resource) => preferred && !preferredStationOnly ? copy(preferred) : resource) : [null];
   // Calendar reservations change only after selecting a winner, not while
   // ranking candidates. Retry bounds and interval order are identical for all.
   const availabilityChanges = [...calendar.intervals.values(), ...calendar.actors.values()].reduce((total, intervals) => total + intervals.length, 0);
   const maximumAttempts = 2 * (availabilityChanges + 2);
-  const reachableOptions = choices.flatMap((resource) => {
-    const workMinutes = initialTiming ? initialTiming(resource) : remaining;
+  const duration = (resource: DiagnosticResourceChoice | null) => initialTiming ? initialTiming(resource) : remaining;
+  const patientRoute = (resource: DiagnosticResourceChoice | null) => {
+    if (workHasArrived || !draft.patientPresent || !resource) return [];
+    const route = path(state, context, patientOrigin, resource.patientAnchor, resource.roomInstanceId);
+    return route.length ? route : null;
+  };
+  const evaluate = (resource: DiagnosticResourceChoice | null, patientPath: GridPoint[], workMinutes: number): PhaseOption | undefined => {
     const availability = resource ? availabilityKeys(calendar, resource).flatMap(key => calendar.intervals.get(key) ?? []).sort((a, b) => a.starts - b.starts || a.ends - b.ends) : [];
-    const patientPath = !workHasArrived && draft.patientPresent && resource ? path(state, context, patientOrigin, resource.patientAnchor, resource.roomInstanceId) : [];
-    if (!workHasArrived && draft.patientPresent && resource && patientPath.length === 0) return [];
     const employeeIds = resource ? [...resource.employeeIds, ...(resource.provider?.kind === "employee" ? [resource.provider.employeeId] : [])] : [];
     const handoff = resource ? calendar.readingHandoffs.get(resource.employeeIds[0]!) : null;
     const canInherit = draft.readingUpgradeWork && handoff && resource && draft.readingUpgradeWork.executionEnabledAtTick !== null &&
@@ -399,18 +596,21 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
       (draft.readingUpgradeWork.readyAtTick ?? ready) <= handoff.atTick;
     let starts = canInherit ? Math.min(ready, handoff.atTick) : ready;
 
+    const room = employeeIds.length ? state.rooms.find(entry => entry.id === resource!.roomInstanceId)! : null;
+    const definition = room && getRoomDefinition(room.roomDefinitionId, context);
+    const assignments = employeeIds.map(employeeId => {
+      const employee = state.employees.find(entry => entry.id === employeeId)!;
+      const isProcedureNurse = employee.staffRoleDefinitionId === "staff.endoscopy_nurse" || employee.staffRoleDefinitionId === "staff.or_nurse";
+      const anchor = isProcedureNurse ? procedureSpotsFor(state, context, room!, definition!, "nurse")[0]?.anchor ?? resource!.staffAnchor : resource!.staffAnchor;
+      return { employee, anchor };
+    });
+    const actorIds = resource?.provider?.kind === "founder" ? [...employeeIds, "founder"] : employeeIds;
     for (let attempt = 0; attempt < maximumAttempts; attempt++) {
-      const employeePaths = employeeIds.map((employeeId) => {
-        const employee = state.employees.find((entry) => entry.id === employeeId)!;
-        const room = state.rooms.find((entry) => entry.id === resource!.roomInstanceId)!;
-        const definition = getRoomDefinition(room.roomDefinitionId, context)!;
-        const isProcedureNurse = employee.staffRoleDefinitionId === "staff.endoscopy_nurse" || employee.staffRoleDefinitionId === "staff.or_nurse";
-        const anchor = isProcedureNurse ? procedureSpotsFor(state, context, room, definition, "nurse")[0]?.anchor ?? resource!.staffAnchor : resource!.staffAnchor;
-        return { employeeId, path: workHasArrived ? [anchor] : path(state, context, actorOrigin(calendar, employeeId, starts, employee.location), anchor, resource!.roomInstanceId) };
-      });
-      if (employeePaths.some((entry) => entry.path.length === 0)) return [];
+      const employeePaths = assignments.map(({ employee, anchor }) => ({ employeeId: employee.id,
+        path: workHasArrived ? [anchor] : path(state, context, actorOrigin(calendar, employee.id, starts, employee.location), anchor, resource!.roomInstanceId) }));
+      if (employeePaths.some((entry) => entry.path.length === 0)) return;
       const founderPath = resource?.provider?.kind === "founder" ? workHasArrived ? [resource.staffAnchor] : path(state, context, actorOrigin(calendar, "founder", starts, state.environment.founderLocation), resource.staffAnchor, resource.roomInstanceId) : [];
-      if (resource?.provider?.kind === "founder" && founderPath.length === 0) return [];
+      if (resource?.provider?.kind === "founder" && founderPath.length === 0) return;
       const walkingMinutes = Math.max(0, ...[patientPath, founderPath, ...employeePaths.map((entry) => entry.path)].map((entry) => Math.ceil(Math.max(0, entry.length - 1) / tilesPerTick)));
       const slot = resource ? firstSlot(availability, starts, walkingMinutes + workMinutes) : starts;
       if (slot !== starts) { starts = slot; continue; }
@@ -419,31 +619,43 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
       if (observedStart !== starts) { starts = observedStart; continue; }
       const ends = starts + walkingMinutes + workMinutes;
       let afterNext = starts;
-      for (const actorId of [...employeeIds, ...(resource?.provider?.kind === "founder" ? ["founder"] : [])]) {
-        const next = (calendar.actors.get(actorId) ?? []).filter((interval) => interval.starts >= ends).sort((a, b) => a.starts - b.starts)[0];
+      for (const actorId of actorIds) {
+        let next: ActorInterval | undefined;
+        for (const interval of calendar.actors.get(actorId) ?? []) {
+          if (interval.starts >= ends && (!next || interval.starts < next.starts)) next = interval;
+        }
         if (!next || !resource) continue;
         const onward = path(state, context, resource.staffAnchor, next.destination, containingRoomId(state, context, next.destination));
         if (!onward.length || ends + Math.ceil(Math.max(0, onward.length - 1) / tilesPerTick) > next.starts) afterNext = Math.max(afterNext, next.ends);
       }
       if (afterNext !== starts) { starts = afterNext; continue; }
-      return [{ resource, homeMismatch: resource ? staffHomeMismatchCount(state, context, resource) : 0, starts, patientPath, employeePaths, founderPath, walkingMinutes, workMinutes }];
+      return { resource, homeMismatch: resource ? staffHomeMismatchCount(state, context, resource) : 0, starts, patientPath, employeePaths, founderPath, walkingMinutes, workMinutes };
     }
-    return [];
+  };
+  const hasSpecialist = draft.requirement?.providerRoleDefinitionIds.some(isProceduralSpecialistRole);
+  const procedureSearch = hasSpecialist && draft.requirement?.roomDefinitionId === "room.ambulatory_or" ||
+    draft.requirement?.roomDefinitionId === "room.periop_recovery" && draft.requirement.stationKind === "periop_bed";
+  const bounded = !preferred && !draft.readingUpgradeWork && procedureSearch
+    ? boundedProcedureOptions(state, calendar, choices, ready, tilesPerTick, patientRoute, duration, Boolean(initialTiming), Boolean(hasSpecialist), evaluate,
+      resource => staffHomeMismatchCount(state, context, resource))
+    : undefined;
+  const reachableOptions = bounded ?? choices.flatMap(resource => {
+    const workMinutes = duration(resource);
+    const route = patientRoute(resource);
+    const option = route && evaluate(resource, route, workMinutes);
+    return option ? [option] : [];
   });
   // At a given room, equally available home staff win before travel speed.
   // A busy home team can still be covered by a spare; other rooms retain their
   // independent queue/travel ranking. Frozen saved choices are never replaced.
   const options = preferAvailableHomeStaff(reachableOptions, sharedPeriop)
-    .sort((a, b) => (a.starts + a.walkingMinutes + (initialTiming ? a.workMinutes : 0)) - (b.starts + b.walkingMinutes + (initialTiming ? b.workMinutes : 0)) ||
-    (a.resource?.roomInstanceId ?? "").localeCompare(b.resource?.roomInstanceId ?? "") ||
-    (a.resource?.stationId ?? "").localeCompare(b.resource?.stationId ?? "") ||
-    (a.resource?.employeeIds.join(":") ?? "").localeCompare(b.resource?.employeeIds.join(":") ?? ""));
+    .sort((a, b) => comparePhaseRank(a, b, Boolean(initialTiming)));
   // Provider priority is independent of walking speed and training modifiers.
   // The common room/nurse queue is shared: compare dispatch availability to the
   // earliest founder dispatch, allowing at most the named short extra wait.
   const founderOptions = options.filter((option) => option.resource?.provider?.kind === "founder");
   const founderReady = founderOptions.length ? Math.min(...founderOptions.map((option) => option.starts)) : ready;
-  const specialists = draft.requirement?.providerRoleDefinitionIds.some(isProceduralSpecialistRole)
+  const specialists = hasSpecialist
     ? options.filter((option) => {
         const provider = option.resource?.provider;
         return provider?.kind === "employee" &&
@@ -451,8 +663,7 @@ function schedulePhase(state: GameState, context: DomainContext, calendar: Calen
           option.starts <= founderReady + PROCEDURAL_SPECIALIST_SHORT_WAIT_MINUTES;
       })
     : [];
-  const option = specialists[0] ?? (draft.requirement?.providerRoleDefinitionIds.some(isProceduralSpecialistRole)
-    ? founderOptions[0] ?? options[0] : options[0]);
+  const option = specialists[0] ?? (hasSpecialist ? founderOptions[0] ?? options[0] : options[0]);
   if (!option) return null;
   const startsAtTick = option.starts + option.walkingMinutes;
   const endsAtTick = startsAtTick + option.workMinutes;
@@ -786,8 +997,22 @@ function calendarFor(state: GameState, context: DomainContext, ignoredOrderId: s
   return cloneCalendar(settledStateQuery(state, context, calendarQuery, JSON.stringify([ignored, encounterId]),
     () => buildCalendar(state, context, ignoredOrderId, encounterId)));
 }
+function projectedTrainingDuration(state: GameState, operation: ServiceOperationState, phaseIndex: number) {
+  const byProvider = new Map<string | null, number>();
+  return (resource: DiagnosticResourceChoice | null) => {
+    const provider = resource?.provider ?? null;
+    const key = provider?.kind === "employee" ? provider.employeeId : null;
+    let minutes = byProvider.get(key);
+    if (minutes === undefined) {
+      minutes = getServiceOperationTrainingMinutes(state, operation, phaseIndex, provider);
+      byProvider.set(key, minutes);
+    }
+    return minutes;
+  };
+}
+
 function buildServiceCalendar(state: GameState, context: DomainContext): Calendar {
-  const calendar: Calendar = { intervals: new DiagnosticCalendarIndex(), actors: new Map(), heldResources: new Map(), operationCompletions: new Map(), readingHandoffs: new Map(), readingProjection: null };
+  const calendar: Calendar = { intervals: new DiagnosticCalendarIndex(), actors: new Map(), heldResources: new DiagnosticCalendarIndex(), operationCompletions: new Map(), readingHandoffs: new Map(), readingProjection: null };
   const now = state.facilityTick;
   const operations = state.serviceOperations.filter(activeOperation).sort((a, b) =>
     Number(b.phaseEndsAtFacilityTick !== null) - Number(a.phaseEndsAtFacilityTick !== null) || a.createdAtFacilityTick - b.createdAtFacilityTick || a.id.localeCompare(b.id));
@@ -924,8 +1149,9 @@ function buildServiceCalendar(state: GameState, context: DomainContext): Calenda
         actorOrigin = current.resource.patientAnchor;
       } else {
         const remaining = isCurrent ? operation.saleTransfer?.remainingPhaseMinutes ?? operation.diagnosticPhaseWork?.remainingMinutes ?? operation.diagnosticPhysicalWork?.remainingPhaseMinutes ?? phase.durationMinutes : phase.durationMinutes;
-        const heldBed = requirement.stationKind === "periop_bed" && operation.periopBedReservation ? resourceCandidates(state, context, requirement).find((resource) =>
-          resource.roomInstanceId === operation.periopBedReservation!.roomInstanceId && resource.stationId === operation.periopBedReservation!.bedId) : null;
+        const bed = operation.periopBedReservation;
+        const heldBed = requirement.stationKind === "periop_bed" && bed ? resourceCandidates(state, context, requirement,
+          { roomInstanceId: bed.roomInstanceId, stationId: bed.bedId })[0] : null;
         if (requirement.stationKind === "periop_bed" && operation.periopBedReservation && !heldBed) { blocked = true; break; }
         const acceptedResource = operation.diagnosticPhysicalWork?.phaseBindings[index]?.resource ?? (isCurrent ? operation.diagnosticPhaseWork?.resource ?? heldBed : heldBed);
         const acceptedAtTick = serviceAcceptedAt(state, operation);
@@ -940,7 +1166,7 @@ function buildServiceCalendar(state: GameState, context: DomainContext): Calenda
           ...(reading ? { readingUpgradeWork: reading } : {}) }, ready, actorOrigin,
           replaceStaff ? retainBed ? heldBed ?? acceptedResource : null : acceptedResource, remaining, operation.id, false,
           reading?.durationMinutes === null ? (resource) => quoteReadingUpgradeWork(reading, resource!.roomInstanceId) :
-            operation.trainingTiming?.phases[index]?.boundPercent === null ? (resource) => getServiceOperationTrainingMinutes(state, operation, index, resource?.provider ?? null) : undefined,
+            operation.trainingTiming?.phases[index]?.boundPercent === null ? projectedTrainingDuration(state, operation, index) : undefined,
           retainBed, acceptedAtTick);
         if (!scheduled) { blocked = true; break; }
         if (reading?.durationMinutes === null && scheduled.resource) readingQuote = { roomInstanceId: scheduled.resource.roomInstanceId, durationMinutes: scheduled.durationMinutes };

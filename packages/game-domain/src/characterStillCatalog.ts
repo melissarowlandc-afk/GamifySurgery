@@ -459,7 +459,7 @@ const STAFF_VARIETY_V1_ROLES = [
   ["staff.glp1_np", 29, 33],
   ["staff.endoscopist", 34, 37],
   ["staff.endoscopy_nurse", 38, 41],
-  ["staff.or_nurse", 42, 43],
+  ["staff.or_nurse", 42, 45],
 ] as const;
 
 const STAFF_VARIETY_V1_STILLS = STAFF_VARIETY_V1_ROLES.flatMap(([role, first, last]) =>

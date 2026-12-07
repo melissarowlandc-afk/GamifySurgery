@@ -111,6 +111,8 @@ const STAFF_PROFILES: Readonly<Record<string, readonly [number, "Female" | "Male
   "staff-variety-v1.041": [71, "Male"],
   "staff-variety-v1.042": [67, "Female"],
   "staff-variety-v1.043": [69, "Male"],
+  "staff-variety-v1.044": [27, "Male"],
+  "staff-variety-v1.045": [54, "Female"],
 };
 
 // Authored "Young"/"Middle-aged" employee20 briefs in

@@ -26,7 +26,7 @@ describe("Level 5 M7b inspection actors", () => {
     expect(ATTENDING_REVIEWERS).toHaveLength(46);
     const reviewers = new Set<string>(ATTENDING_REVIEWERS.map(row => row.stillId));
     expect(reviewers.size).toBe(46);
-    expect(PATIENT_CHARACTER_STILLS).toHaveLength(179); expect(STAFF_CHARACTER_STILLS).toHaveLength(164);
+    expect(PATIENT_CHARACTER_STILLS).toHaveLength(179); expect(STAFF_CHARACTER_STILLS).toHaveLength(166);
     expect(PATIENT_CHARACTER_STILLS.some(row => reviewers.has(row.stillId))).toBe(false);
     for (const role of [...context.balanceRelease.facility.staffRoleDefinitions.map(role => role.id), "staff.inspector", "inspection-agent"])
       expect(staffStillEligibleEntries(role).some(row => reviewers.has(row.stillId))).toBe(false);

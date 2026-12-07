@@ -17,6 +17,8 @@ import { getNamePresentationProfile } from "./namePresentationProfiles";
 import { releaseGiftCheckout } from "./gift-retail";
 import { getDoorCells } from "./doors";
 import { roomRemodeledWhilePaused } from "./door-route-repair";
+import { getCachedFacilityAccessProof, type FacilityAccessProof } from "./facility-access-cache";
+import { facilityDefinitionReader } from "./facilityNavigation";
 import {
   getCurrentCapabilities,
   getRoomDefinition,
@@ -467,17 +469,45 @@ export function getFunctionalScheduledEndoscopyCapacity(
   return Math.min(endoscopyRooms, endoscopyNurses, providers);
 }
 
+const periopBedPlacesByLayout = new WeakMap<FacilityAccessProof, ReadonlyMap<string, number>>();
+
+function operationalPeriopBedPlaces(state: GameState, context: DomainContext): number {
+  const layout = getCachedFacilityAccessProof(state, context);
+  let rooms = periopBedPlacesByLayout.get(layout);
+  if (!rooms) {
+    // Doors can hide beds. Reuse the geometry proof across ticks, and check
+    // room operability live below since it can change without a layout edit.
+    const bedPlaces = new Map<string, number>();
+    const readDefinition = facilityDefinitionReader(context);
+    const definition = readDefinition("room.periop_recovery");
+    if (definition) {
+      for (const room of state.rooms) {
+        if (room.roomDefinitionId !== definition.id) continue;
+        const stations = getRoomCareStations(room, definition, state.doors, state.rooms, readDefinition);
+        bedPlaces.set(room.id, stations.filter(station => station.kind === "periop_bed").length);
+      }
+    }
+    periopBedPlacesByLayout.set(layout, bedPlaces);
+    rooms = bedPlaces;
+  }
+
+  let total = 0;
+  for (const [roomId, places] of rooms) {
+    if (places > 0 && isRoomOperationalForFacilityWork(state, roomId, context)) total += places;
+  }
+  return total;
+}
+
 /** Installed ambulatory-OR demand follows every staffed phase of its route. */
 export function getFunctionalScheduledAmbulatoryOperationCapacity(
   state: GameState,
   context: DomainContext,
 ): number {
-  const operationalRoomCount = (roomDefinitionId: string) =>
-    state.rooms.filter(
-      (room) =>
-        room.roomDefinitionId === roomDefinitionId &&
-        isRoomOperationalForFacilityWork(state, room.id, context),
-    ).length;
+  const operatingRooms = state.rooms.filter(room =>
+    room.roomDefinitionId === "room.ambulatory_or" && isRoomOperationalForFacilityWork(state, room.id, context),
+  ).length;
+  if (operatingRooms === 0) return 0;
+
   const operationalStaffCount = (roleId: string) =>
     state.employees.filter(
       (employee) =>
@@ -486,8 +516,8 @@ export function getFunctionalScheduledAmbulatoryOperationCapacity(
     ).length;
 
   return Math.min(
-    operationalRoomCount("room.ambulatory_or"),
-    operationalRoomCount("room.periop_recovery"),
+    operatingRooms,
+    operationalPeriopBedPlaces(state, context),
     operationalStaffCount("staff.or_nurse"),
     operationalStaffCount("staff.periop_nurse"),
     operationalStaffCount("staff.surgeon") + 1,

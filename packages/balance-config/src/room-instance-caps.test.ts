@@ -23,7 +23,7 @@ describe("owner-approved room instance caps", () => {
       "room.ultrasound": 2,
       "room.xray": 2,
       "room.ct": 2,
-      "room.ambulatory_or": 4,
+      "room.ambulatory_or": 8,
       "room.laboratory": 1,
       "room.pharmacy": 2,
       "room.maintenance_workshop": 1,

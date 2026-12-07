@@ -12,10 +12,10 @@ const learningBytes = ({ learningHistories, reviewIntents }: GameState) =>
 it("control: approved Level 5 binding and its nine native checkpoints stay frozen", () => {
   const results = readFileSync(new URL("../../../tools/qa/level-five-integration-results-20261012.json", import.meta.url));
   const checkpoints = readFileSync(new URL("../../../tests/fixtures/level-five-integration-checkpoints-20261012.json", import.meta.url));
-  expect(digest(results)).toBe("f23c722c0b6d88fbab3a13ee72dc0213c8aecdb08c3d4881a620ee8f8d679173");
+  expect(digest(results)).toBe("035cd129bde742b693acf1acc76af0f51eb011d53c3f466129a67acb37e1f753");
   const { inputHistory, ...native } = JSON.parse(results.toString("utf8"));
-  expect(inputHistory).toHaveLength(41);
-  expect(digest(JSON.stringify(native, null, 2) + "\n")).toBe("b09eb5d4e7207989daaa7d8a07551963f639ced18b1f5f29de3100d23998ec7b");
+  expect(inputHistory).toHaveLength(42);
+  expect(digest(JSON.stringify(native, null, 2) + "\n")).toBe("e18de1fb14c425fd37c2cd3ab7215ff149bf8ab7361dd741906798c19d7b2ce0");
   expect(digest(checkpoints)).toBe("411eeba62a57c25e21b914b5c4874f5b6aeb16bb35659eee48cdc57038f0db9d");
   expect(native).toMatchObject({ commandsReconciled: 35208, closingCashCents: 4700537 });
   expect(Object.keys(JSON.parse(checkpoints.toString("utf8")))).toHaveLength(9);

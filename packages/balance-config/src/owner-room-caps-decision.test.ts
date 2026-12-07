@@ -26,7 +26,7 @@ const ownerCaps = [
   ["room.endoscopy", 6],
   ["room.training", 1],
   ["room.glp1_telehealth_suite", 5],
-  ["room.ambulatory_or", 4],
+  ["room.ambulatory_or", 8],
   ["room.maintenance_workshop", 1],
   ["room.surgeon_office", 4],
   ["room.mri", 1],

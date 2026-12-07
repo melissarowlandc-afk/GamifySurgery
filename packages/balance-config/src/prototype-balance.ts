@@ -431,7 +431,7 @@ export const PROTOTYPE_BALANCE_RELEASE = validatePrototypeBalanceRelease({
         upkeepPerExpenseInterval: 12,
         satisfactionOnBuild: 0,
         workloadLimitContribution: 1,
-        maximumInstances: 4,
+        maximumInstances: 8,
         maximumUpgradeLevel: 5,
         upkeepPerUpgradeLevel: 2,
         workloadLimitContributionPerUpgradeLevel: 0,

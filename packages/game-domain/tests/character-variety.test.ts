@@ -153,7 +153,7 @@ describe("staff character variety", () => {
     expect(selectStaffStillId("staff-variety", "freed", role.id, undefined, occupied)).toBe(freed);
   });
 
-  it("fills all 99 Level 5 posts with unique looks while a departing APP holds their look", () => {
+  it("fills all 103 Level 5 posts with unique looks while a departing APP holds their look", () => {
     const state = stateFor("staff-maximum-variety");
     state.facilityLevel = 5;
     state.rooms = PROTOTYPE_DOMAIN_CONTEXT.balanceRelease.facility.roomDefinitions.flatMap((room) =>
@@ -184,7 +184,7 @@ describe("staff character variety", () => {
           occupied.add(selected!);
         }
       }
-      expect(occupied.size).toBe(100);
+      expect(occupied.size).toBe(104);
     }
   });
 

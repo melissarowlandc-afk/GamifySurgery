@@ -26,7 +26,7 @@ const ownerCaps = [
   ["room.evs_closet", 6], ["room.coffee_kiosk", 5], ["room.staff_break", 3],
   ["room.pharmacy", 2], ["room.wound_ostomy", 2], ["room.vending", 5],
   ["room.xray", 2], ["room.ultrasound", 2], ["room.ct", 2], ["room.endoscopy", 6],
-  ["room.training", 1], ["room.glp1_telehealth_suite", 5], ["room.ambulatory_or", 4],
+  ["room.training", 1], ["room.glp1_telehealth_suite", 5], ["room.ambulatory_or", 8],
   ["room.maintenance_workshop", 1], ["room.surgeon_office", 4], ["room.mri", 1],
   ["room.founder_office", 1], ["room.executive_office", 1], ["room.gift_shop", 2],
   ["room.indoor_garden", 4], ["room.staff_gym", 1],

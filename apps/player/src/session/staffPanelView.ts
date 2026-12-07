@@ -156,13 +156,16 @@ export function projectStaffPanel(
       capacities?.set(role.id, capacity);
     }
     const atMaximum = employees.length >= capacity.capacity;
-    const lacksArt = (role.id === "staff.app" || role.id === "staff.executive") &&
+    const needsUnusedLook = role.id === "staff.app" || role.id === "staff.executive" ||
+      (role.id === "staff.or_nurse" && !atMaximum);
+    const lacksArt = needsUnusedLook &&
       !staffStillEligibleEntries(role.id).some(entry => !usedStills.has(entry.stillId));
     const lacksGlp1Slot = role.id === "staff.glp1_np" && !hasGlp1StaffingSlot;
     const affordable = state.cash >= role.hiringCost;
     const canHire = !atMaximum && !capacity.unmetRequirements && !lacksArt && !lacksGlp1Slot && affordable;
     const blockedReason = lacksArt
-      ? role.id === "staff.executive" ? "All approved Executive looks are in use, including departing staff." : "All approved APP looks are in use; additional APP art is needed."
+      ? role.id === "staff.app" ? "All approved APP looks are in use; additional APP art is needed."
+        : `All approved ${role.displayName} looks are in use, including departing staff.`
       : capacity.capacity === 0
         ? role.id === "staff.radiologist" ? "Build a Reading Room to add four radiologist positions."
           : role.id === "staff.imaging_technician" ? `Build an ${imagingRooms} Room to add imaging technician capacity.`
